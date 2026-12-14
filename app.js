@@ -1,15 +1,25 @@
 import * as THREE from './vendor/three.module.js';
 
+// All distances use WebXR meters. Cup and pitcher dimensions exclude their handles.
+const tableSize = { width: 1.20, depth: 0.60, height: 0.75, thickness: 0.028 };
+const cupRimHeight = 0.060;
+const cupOpeningRadius = 0.041;
+const cupFloor = 0.006;
+const cupBaseRadius = 0.028;
+const initialCoffeeMl = 65;
+const fullPitcherMl = 150;
+const initialMilkMl = 126;
+
 const canvas = document.querySelector('#scene');
 const state = {
   flow: 4.8,
   height: 3.2,
   pouring: false,
-  aim: new THREE.Vector3(0, 0.91, 0),
+  aim: new THREE.Vector3(),
   aimValid: true,
-  milkMl: 126,
+  milkMl: initialMilkMl,
+  cupMl: initialCoffeeMl,
   elapsed: 0,
-  lastRecord: 0,
   lastPourAt: 0,
   recording: [],
   replay: null,
@@ -30,70 +40,94 @@ scene.background = new THREE.Color('#34322b');
 scene.fog = new THREE.FogExp2('#34322b', 0.045);
 const workstation = new THREE.Group();
 scene.add(workstation);
-const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 80);
-camera.position.set(3.55, 3.2, 5.5);
-camera.lookAt(0, 0.68, 0);
+const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 30);
+function positionDesktopCamera() {
+  camera.position.set(0.22, 1.05, 0.29);
+  camera.lookAt(0.012, 0.786, 0);
+}
+positionDesktopCamera();
 
 const hemi = new THREE.HemisphereLight('#e4d7c2', '#26251f', 2.05);
 scene.add(hemi);
 const keyLight = new THREE.DirectionalLight('#ffdfa9', 3.15);
 keyLight.position.set(-3.5, 6, 3.3);
 scene.add(keyLight);
-const fillLight = new THREE.PointLight('#c6d0c0', 20, 10, 2);
-fillLight.position.set(2.5, 2.6, -2.2);
+const fillLight = new THREE.PointLight('#c6d0c0', 0.8, 2, 2);
+fillLight.position.set(0.5, 1.35, -0.6);
 scene.add(fillLight);
 
+const wood = new THREE.MeshStandardMaterial({ color: '#4b4032', roughness: 0.78 });
+const tableZ = -0.14;
 const table = new THREE.Mesh(
-  new THREE.BoxGeometry(10, 0.2, 8),
-  new THREE.MeshStandardMaterial({ color: '#4b4032', roughness: 0.78, metalness: 0.03 }),
+  new THREE.BoxGeometry(tableSize.width, tableSize.thickness, tableSize.depth),
+  wood,
 );
-table.position.set(0, -0.12, 0);
+table.position.set(0, tableSize.height - tableSize.thickness / 2, tableZ);
 workstation.add(table);
-const tableEdge = new THREE.Mesh(
-  new THREE.BoxGeometry(10.02, 0.045, 8.02),
-  new THREE.MeshStandardMaterial({ color: '#302b24', roughness: 0.48 }),
-);
-tableEdge.position.set(0, -0.23, 0);
-workstation.add(tableEdge);
+const legHeight = tableSize.height - tableSize.thickness;
+const legGeometry = new THREE.BoxGeometry(0.048, legHeight, 0.048);
+for (const x of [-0.54, 0.54]) {
+  for (const z of [-0.245, 0.245]) {
+    const leg = new THREE.Mesh(legGeometry, wood);
+    leg.position.set(x, legHeight / 2, tableZ + z);
+    workstation.add(leg);
+  }
+}
+
 const floor = new THREE.Mesh(
-  new THREE.PlaneGeometry(100, 100),
+  new THREE.PlaneGeometry(40, 40),
   new THREE.MeshStandardMaterial({ color: '#24241f', roughness: 0.93 }),
 );
 floor.rotation.x = -Math.PI / 2;
-floor.position.y = -0.29;
 scene.add(floor);
 
-const surfaceY = 0.89;
 const cup = new THREE.Group();
+cup.position.y = tableSize.height;
 workstation.add(cup);
-const ceramic = new THREE.MeshPhysicalMaterial({ color: '#e8dfca', roughness: 0.21, clearcoat: 0.52, clearcoatRoughness: 0.19, metalness: 0.015, side: THREE.DoubleSide });
-const cupProfile = [
-  new THREE.Vector2(0.53, 0.04), new THREE.Vector2(0.59, 0.08),
-  new THREE.Vector2(0.64, 0.27), new THREE.Vector2(0.71, 0.55),
-  new THREE.Vector2(0.75, 0.82), new THREE.Vector2(0.73, 0.9),
-  new THREE.Vector2(0.67, 0.89), new THREE.Vector2(0.65, 0.79),
-  new THREE.Vector2(0.60, 0.53), new THREE.Vector2(0.54, 0.29),
-  new THREE.Vector2(0.49, 0.1), new THREE.Vector2(0.46, 0.08),
-];
-cup.add(new THREE.Mesh(new THREE.LatheGeometry(cupProfile, 72), ceramic));
-const cupFoot = new THREE.Mesh(new THREE.TorusGeometry(0.51, 0.025, 12, 72), ceramic);
-cupFoot.rotation.x = Math.PI / 2;
-cupFoot.position.y = 0.055;
-cup.add(cupFoot);
-const rim = new THREE.Mesh(new THREE.TorusGeometry(0.705, 0.037, 18, 96), new THREE.MeshPhysicalMaterial({ color: '#f1e7d3', roughness: 0.17, clearcoat: 0.72 }));
-rim.rotation.x = Math.PI / 2;
-rim.position.y = surfaceY;
-cup.add(rim);
-const handle = new THREE.Mesh(new THREE.TorusGeometry(0.285, 0.087, 18, 52), ceramic);
-handle.rotation.y = Math.PI / 2;
-handle.position.set(0.77, 0.51, 0);
-cup.add(handle);
-const handleJoinA = new THREE.Mesh(new THREE.SphereGeometry(0.105, 20, 16), ceramic);
-handleJoinA.position.set(0.72, 0.71, 0);
-cup.add(handleJoinA);
-const handleJoinB = handleJoinA.clone();
-handleJoinB.position.y = 0.31;
-cup.add(handleJoinB);
+const ceramic = new THREE.MeshPhysicalMaterial({
+  color: '#e8dfca', roughness: 0.26, clearcoat: 0.5, side: THREE.DoubleSide,
+});
+function lathe(points, material, segments = 64) {
+  const profile = points.map(([radius, height]) => new THREE.Vector2(radius, height));
+  return new THREE.Mesh(new THREE.LatheGeometry(profile, segments), material);
+}
+cup.add(lathe([
+  [0, 0.002], [0.030, 0.002], [0.033, 0.005], [0.036, 0.016],
+  [0.040, 0.031], [0.043, 0.047], [0.045, 0.0575], [0.044, cupRimHeight],
+  [0.042, cupRimHeight], [cupOpeningRadius, 0.058], [0.036, 0.038],
+  [cupBaseRadius, cupFloor], [0, cupFloor],
+], ceramic));
+const cupHandle = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0035, 10, 40), ceramic);
+cupHandle.position.set(0.049, 0.032, 0);
+cupHandle.scale.x = 0.84;
+cup.add(cupHandle);
+
+function cupRadiusAt(depth) {
+  return THREE.MathUtils.lerp(cupBaseRadius, cupOpeningRadius, depth / (0.058 - cupFloor));
+}
+function cupVolumeAt(depth) {
+  const top = cupRadiusAt(depth);
+  return 1e6 * Math.PI * depth * (cupBaseRadius ** 2 + cupBaseRadius * top + top ** 2) / 3;
+}
+const maxLiquidDepth = 0.057 - cupFloor;
+const capacityMl = cupVolumeAt(maxLiquidDepth);
+let surfaceY, surfaceRadius;
+const pourPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0));
+function updateLiquidLevel() {
+  let low = 0;
+  let high = maxLiquidDepth;
+  for (let i = 0; i < 18; i++) {
+    const middle = (low + high) / 2;
+    if (cupVolumeAt(middle) < state.cupMl) low = middle;
+    else high = middle;
+  }
+  const depth = (low + high) / 2;
+  surfaceY = tableSize.height + cupFloor + depth;
+  surfaceRadius = cupRadiusAt(depth);
+  coffeeDisk.position.y = surfaceY - tableSize.height;
+  coffeeDisk.scale.setScalar(surfaceRadius);
+  pourPlane.constant = -surfaceY;
+}
 
 const surfaceResolution = 192;
 const simCanvas = document.createElement('canvas');
@@ -121,58 +155,66 @@ surfaceTexture.colorSpace = THREE.SRGBColorSpace;
 surfaceTexture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
 surfaceTexture.needsUpdate = true;
 const coffeeDisk = new THREE.Mesh(
-  new THREE.CircleGeometry(0.66, 96),
-  new THREE.MeshStandardMaterial({ map: surfaceTexture, roughness: 0.24, metalness: 0.015 }),
+  new THREE.CircleGeometry(1, 64),
+  new THREE.MeshStandardMaterial({ map: surfaceTexture, roughness: 0.29 }),
 );
 coffeeDisk.rotation.x = -Math.PI / 2;
-coffeeDisk.position.y = surfaceY - 0.009;
 cup.add(coffeeDisk);
+updateLiquidLevel();
 
 const ring = new THREE.Mesh(
-  new THREE.TorusGeometry(0.083, 0.006, 8, 40),
+  new THREE.TorusGeometry(0.0034, 0.00028, 6, 24),
   new THREE.MeshBasicMaterial({ color: '#e0c494', transparent: true, opacity: 0.75 }),
 );
 ring.rotation.x = Math.PI / 2;
-ring.position.y = surfaceY + 0.015;
 workstation.add(ring);
 
-const jug = new THREE.Group();
-const steel = new THREE.MeshStandardMaterial({ color: '#9da29b', metalness: 0.82, roughness: 0.24 });
-const jugProfile = [new THREE.Vector2(0.18, 0), new THREE.Vector2(0.22, 0.08), new THREE.Vector2(0.28, 0.48), new THREE.Vector2(0.25, 0.65), new THREE.Vector2(0.22, 0.69)];
-jug.add(new THREE.Mesh(new THREE.LatheGeometry(jugProfile, 48), steel));
-const jugRim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.025, 10, 48), steel);
-jugRim.position.y = 0.66;
-jug.add(jugRim);
-const jugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.038, 12, 40), steel);
+const jug = new THREE.Group(); // Origin at the center of the milk pitcher's handle.
+const jugBody = new THREE.Group();
+jugBody.position.set(0, -0.035, -0.044);
+jug.add(jugBody);
+const steel = new THREE.MeshStandardMaterial({
+  color: '#abb3af', metalness: 0.65, roughness: 0.28, side: THREE.DoubleSide,
+});
+jugBody.add(lathe([
+  [0, 0], [0.025, 0], [0.028, 0.003], [0.030, 0.022], [0.0295, 0.063],
+  [0.028, 0.065], [0.027, 0.062], [0.0265, 0.022], [0.024, 0.003], [0, 0.003],
+], steel, 48));
+const jugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.0025, 8, 32), steel);
 jugHandle.rotation.y = Math.PI / 2;
-jugHandle.position.set(-0.27, 0.4, 0);
-jug.add(jugHandle);
-const spout = new THREE.Mesh(new THREE.ConeGeometry(0.092, 0.26, 24), steel);
-spout.rotation.x = Math.PI / 2;
-spout.position.set(0, 0.59, 0.32);
-jug.add(spout);
-const tip = new THREE.Object3D();
-tip.position.set(0, 0.53, 0.45);
-jug.add(tip);
-jug.scale.setScalar(0.58);
+jugHandle.position.set(0, 0.035, 0.041);
+jugBody.add(jugHandle);
+
+// The lip is open on top. The jet starts at the center of the lip.
+const lip = new THREE.BufferGeometry();
+lip.setAttribute('position', new THREE.Float32BufferAttribute([
+  -0.009, 0.064, -0.028, 0, 0.059, -0.036, 0.009, 0.064, -0.028,
+  -0.004, 0.065, -0.039, 0, 0.064, -0.043, 0.004, 0.065, -0.039,
+], 3));
+lip.setIndex([0, 1, 3, 3, 1, 4, 1, 2, 5, 1, 5, 4]);
+lip.computeVertexNormals();
+jugBody.add(new THREE.Mesh(lip, steel));
+const spoutOffset = new THREE.Vector3(0, 0.065, -0.043).add(jugBody.position);
 scene.add(jug);
 
-const stream = new THREE.Mesh(
-  new THREE.CylinderGeometry(0.018, 0.057, 1, 12, 1, true),
-  new THREE.MeshPhysicalMaterial({ color: '#f3eddd', roughness: 0.15, transmission: 0.08, transparent: true, opacity: 0.88, side: THREE.DoubleSide }),
+const streamSegments = 12;
+const stream = new THREE.InstancedMesh(
+  new THREE.CylinderGeometry(0.85, 1, 1, 8),
+  new THREE.MeshStandardMaterial({ color: '#fff0d8', roughness: 0.48 }),
+  streamSegments,
 );
+stream.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+stream.frustumCulled = false;
 stream.visible = false;
 scene.add(stream);
-const streamGlow = new THREE.PointLight('#fff0d5', 2.5, 1.3, 2);
-scene.add(streamGlow);
 
 const mugShadow = new THREE.Mesh(
-  new THREE.CircleGeometry(0.95, 48),
-  new THREE.MeshBasicMaterial({ color: '#171511', transparent: true, opacity: 0.32 }),
+  new THREE.CircleGeometry(0.052, 40),
+  new THREE.MeshBasicMaterial({ color: '#171511', transparent: true, opacity: 0.25 }),
 );
 mugShadow.rotation.x = -Math.PI / 2;
-mugShadow.position.set(0.12, -0.01, 0.16);
-mugShadow.scale.set(1.3, 0.68, 1);
+mugShadow.position.set(0.007, tableSize.height + 0.0001, 0.007);
+mugShadow.scale.set(1.13, 0.85, 1);
 workstation.add(mugShadow);
 
 const count = 72;
@@ -214,8 +256,8 @@ class SurfaceFluid {
     for (let y = 0; y < count; y++) { dst[ix(0, y)] = 0; dst[ix(count - 1, y)] = 0; }
   }
   addJet(x, z, rate, height, dt) {
-    const gx = Math.round((x / 1.32 + 0.5) * (count - 1));
-    const gy = Math.round((z / 1.32 + 0.5) * (count - 1));
+    const gx = Math.round((x * 0.5 + 0.5) * (count - 1));
+    const gy = Math.round((z * 0.5 + 0.5) * (count - 1));
     const radius = 4.3 + rate * 0.13;
     const heightMix = THREE.MathUtils.clamp((height - 1) / 15, 0, 1);
     const foamYield = 0.98 - heightMix * 0.67;
@@ -315,78 +357,67 @@ class SurfaceFluid {
 const fluid = new SurfaceFluid();
 
 const hudCanvas = document.createElement('canvas');
-hudCanvas.width = 512; hudCanvas.height = 320;
+hudCanvas.width = 640;
+hudCanvas.height = 245;
 const hudCtx = hudCanvas.getContext('2d');
 const hudTexture = new THREE.CanvasTexture(hudCanvas);
 hudTexture.colorSpace = THREE.SRGBColorSpace;
-const hudGroup = new THREE.Group();
-const hudPlane = new THREE.Mesh(
-  new THREE.PlaneGeometry(0.78, 0.49),
-  new THREE.MeshBasicMaterial({ map: hudTexture, transparent: true, depthTest: false, side: THREE.DoubleSide }),
+const hudPanel = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.30, 0.115),
+  new THREE.MeshBasicMaterial({ map: hudTexture, transparent: true }),
 );
-hudPlane.renderOrder = 20;
-hudGroup.add(hudPlane);
-hudGroup.position.set(0.54, -0.1, -1.18);
-hudGroup.visible = false;
-camera.add(hudGroup);
-scene.add(camera);
-function drawVRPanel() {
-  const g = hudCtx;
-  g.clearRect(0, 0, 512, 320);
-  g.fillStyle = 'rgba(28,29,26,0.94)';
-  g.beginPath();
-  g.roundRect(4, 4, 504, 312, 16);
-  g.fill();
-  g.strokeStyle = 'rgba(236,222,197,0.2)'; g.lineWidth = 2; g.stroke();
-  g.fillStyle = '#caa477'; g.font = '500 17px monospace'; g.fillText('POURLATTE  /  PICO VR', 28, 43);
-  g.fillStyle = '#eee8da'; g.font = '600 23px sans-serif'; g.fillText('倒奶控制', 28, 83);
-  const drawSlider = (y, label, value, min, max, unit) => {
-    g.fillStyle = '#bcb9af'; g.font = '16px sans-serif'; g.fillText(label, 28, y - 17);
-    g.fillStyle = '#e8d8bf'; g.font = '500 18px monospace'; g.textAlign = 'right'; g.fillText(`${value.toFixed(1)} ${unit}`, 480, y - 17); g.textAlign = 'left';
-    g.fillStyle = '#515149'; g.beginPath(); g.roundRect(28, y, 452, 7, 4); g.fill();
-    const t = THREE.MathUtils.clamp((value - min) / (max - min), 0, 1);
-    g.fillStyle = '#c7a071'; g.beginPath(); g.roundRect(28, y, Math.max(8, 452 * t), 7, 4); g.fill();
-    g.fillStyle = '#ead3b4'; g.beginPath(); g.arc(28 + 452 * t, y + 3.5, 9, 0, Math.PI * 2); g.fill();
-  };
-  drawSlider(132, '流量 / FLOW', state.flow, 0.8, 9, 'ml/s');
-  drawSlider(211, '奶嘴高度 / HEIGHT', state.height, 1, 16, 'cm');
-  g.fillStyle = '#a8a99d'; g.font = '14px sans-serif';
-  g.fillText('指向滑轨拖动参数 · 指向杯面后按扳机注奶', 28, 275);
-  g.fillStyle = state.pouring ? '#d69278' : '#a4b28e';
-  g.beginPath(); g.arc(32, 294, 5, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#bbb8ae'; g.fillText(state.pouring ? '正在注奶' : '右手扳机开始 / 松开停止', 46, 299);
-  hudTexture.needsUpdate = true;
-}
-function setParameter(name, normalized) {
-  const t = THREE.MathUtils.clamp(normalized, 0, 1);
-  if (name === 'flow') {
-    state.flow = 0.8 + t * (9 - 0.8);
-    flowSlider.value = state.flow.toFixed(1);
-    document.querySelector('#flowValue').textContent = state.flow.toFixed(1);
-    styleRange(flowSlider);
-  } else {
-    state.height = 1 + t * 15;
-    heightSlider.value = state.height.toFixed(1);
-    document.querySelector('#heightValue').textContent = state.height.toFixed(1);
-    styleRange(heightSlider);
-  }
-  drawVRPanel();
-}
+hudPanel.position.set(-0.21, tableSize.height + 0.14, -0.13);
+hudPanel.rotation.x = -0.47;
+hudPanel.visible = false;
+workstation.add(hudPanel);
 
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
-const pourPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -surfaceY);
 const aimPoint = new THREE.Vector3();
 const tipWorld = new THREE.Vector3();
-const lowerPoint = new THREE.Vector3();
-const streamAxis = new THREE.Vector3();
-const tmpQuat = new THREE.Quaternion();
+const jetVelocity = new THREE.Vector3();
+const previousPoint = new THREE.Vector3();
+const nextPoint = new THREE.Vector3();
+const vertical = new THREE.Vector3(0, 1, 0);
+const segment = new THREE.Object3D();
 const clock = new THREE.Clock();
-const canvasBounds = () => canvas.getBoundingClientRect();
+const gravity = 9.81;
+let jetSeconds = 0;
+let xrSource = null;
+let requestedSource = null;
+let pendingAlignment = false;
+let activeFlow = 0;
+let activeHeight = 0;
 let mouseDown = false;
-let xrController = null;
-let xrGrip = null;
 let toastTimeout = null;
+const gripRotation = new THREE.Quaternion();
+const gripOffset = new THREE.Quaternion();
+const viewRotation = new THREE.Quaternion();
+const forward = new THREE.Vector3();
+
+function drawVRPanel() {
+  const g = hudCtx;
+  g.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
+  g.fillStyle = '#20211c';
+  g.fillRect(0, 0, hudCanvas.width, hudCanvas.height);
+  g.fillStyle = '#d7b489';
+  g.font = '600 30px sans-serif';
+  g.fillText('拉花练习', 27, 49);
+  g.fillStyle = '#eee8da';
+  g.font = '27px sans-serif';
+  if (!xrSource) {
+    g.fillText('握住手柄，像端着直立的奶缸', 27, 105);
+    g.fillText('按一下扳机校准握姿', 27, 149);
+  } else {
+    g.fillText('前倾出奶，扶正停流', 27, 105);
+    g.fillText(`高度 ${activeHeight.toFixed(1)} cm    流量 ${activeFlow.toFixed(1)} ml/s`, 27, 149);
+  }
+  g.fillStyle = '#b3b4a7';
+  g.font = '22px sans-serif';
+  const note = state.milkMl <= 0.01 ? '奶缸已空，重新打开网页可再练一杯' : xrSource ? '竖直握稳并按一下扳机，可重新校准' : '校准后，移动手柄和转动手腕来倒奶';
+  g.fillText(note, 27, 211);
+  hudTexture.needsUpdate = true;
+}
 
 function say(message) {
   const el = document.querySelector('#toast');
@@ -401,7 +432,7 @@ function updateStatus() {
   document.querySelector('#pourLabel').textContent = state.pouring ? '正在注奶' : '按住注奶';
   document.querySelector('#pourButton').classList.toggle('active', state.pouring);
   document.querySelector('#milkAmount').firstChild.textContent = `${Math.max(0, state.milkMl).toFixed(0)} `;
-  document.querySelector('.recipe-meter span').style.width = `${Math.max(0, state.milkMl / 300 * 100)}%`;
+  document.querySelector('.recipe-meter span').style.width = `${Math.max(0, state.milkMl / fullPitcherMl * 100)}%`;
 }
 
 function setPouring(value) {
@@ -410,14 +441,13 @@ function setPouring(value) {
   state.pouring = next;
   if (next) {
     state.lastPourAt = performance.now();
-    state.lastRecord = 0;
     if (state.recording.length === 0) state.elapsed = 0;
   }
   updateStatus();
 }
 
 function updatePointer(event) {
-  const b = canvasBounds();
+  const b = canvas.getBoundingClientRect();
   pointer.x = ((event.clientX - b.left) / b.width) * 2 - 1;
   pointer.y = -((event.clientY - b.top) / b.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
@@ -426,7 +456,7 @@ function updatePointer(event) {
     state.aim.copy(aimPoint);
     workstation.worldToLocal(state.aim);
     state.aim.y = surfaceY;
-    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < 0.94;
+    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
   } else state.aimValid = false;
 }
 
@@ -468,7 +498,9 @@ styleRange(flowSlider); styleRange(heightSlider);
 
 function refillCup() {
   fluid.reset();
-  state.milkMl = 126;
+  state.milkMl = initialMilkMl;
+  state.cupMl = initialCoffeeMl;
+  updateLiquidLevel();
   state.elapsed = 0;
   state.recording = [];
   state.replay = null;
@@ -489,149 +521,161 @@ document.querySelector('#replayButton').addEventListener('click', () => {
   if (state.recording.length < 2) { say('先完成一笔倒奶，再回放你的动作'); return; }
   const take = state.recording.map((sample) => ({ ...sample }));
   fluid.reset();
-  state.milkMl = 126;
+  state.milkMl = initialMilkMl;
+  state.cupMl = initialCoffeeMl;
+  updateLiquidLevel();
   state.elapsed = 0;
   state.replay = { samples: take, index: 0, time: 0 };
   setPouring(false);
   say('正在回放倒奶轨迹');
 });
 
-const controllers = [renderer.xr.getController(0), renderer.xr.getController(1)];
-const grips = [renderer.xr.getControllerGrip(0), renderer.xr.getControllerGrip(1)];
-let activeController = null;
-controllers.forEach((controller, index) => {
-  const ray = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
-    new THREE.LineBasicMaterial({ color: '#d6b17c', transparent: true, opacity: 0.38 }),
-  );
-  ray.scale.z = 3;
-  controller.add(ray);
-  controller.addEventListener('selectstart', () => {
-    activeController = controller;
-    raycaster.setFromXRController(controller);
-    const hit = raycaster.intersectObject(hudPlane, false)[0];
-    if (hit) {
-      const y = (1 - hit.uv.y) * hudCanvas.height;
-      controller.userData.adjusting = y >= 94 && y <= 169 ? 'flow' : y >= 174 && y <= 248 ? 'height' : null;
-      if (controller.userData.adjusting) setParameter(controller.userData.adjusting, hit.uv.x);
-      setPouring(false);
-      return;
-    }
-    controller.userData.adjusting = null;
-    setPouring(true);
-  });
-  controller.addEventListener('selectend', () => {
-    if (controller.userData.adjusting) controller.userData.adjusting = null;
-    else setPouring(false);
-  });
-  controller.addEventListener('connected', (event) => {
-    const source = event.data;
-    controller.userData.inputSource = source;
-    controller.userData.handedness = source?.handedness || 'none';
-    if (source?.handedness === 'right' || !activeController) activeController = controller;
-    grips[index].add(jug);
-    jug.position.set(0, -0.08, -0.08);
-    jug.rotation.set(0, Math.PI, 0);
-    jug.scale.setScalar(0.58);
-    if (source?.handedness) say(`${source.handedness === 'right' ? '右' : '左'}手控制器已连接 · 扳机倒奶`);
-  });
-  controller.addEventListener('disconnected', () => {
-    if (activeController === controller) activeController = controllers.find((item) => item !== controller && item.userData.inputSource) || null;
-    setPouring(false);
-  });
-  scene.add(controller);
-  scene.add(grips[index]);
-});
-xrController = controllers[0];
-xrGrip = grips[0];
-scene.add(jug);
-
-function updateXRInput() {
-  if (!renderer.xr.isPresenting) return;
-  const controller = activeController || controllers.find((item) => item.userData.inputSource) || xrController;
-  activeController = controller;
-  raycaster.setFromXRController(controller);
-  const uiHit = raycaster.intersectObject(hudPlane, false)[0];
-  if (controller.userData.adjusting && uiHit) {
-    const y = (1 - uiHit.uv.y) * hudCanvas.height;
-    if (controller.userData.adjusting === 'flow' && y >= 94 && y <= 169) setParameter('flow', uiHit.uv.x);
-    else if (controller.userData.adjusting === 'height' && y >= 174 && y <= 248) setParameter('height', uiHit.uv.x);
-    state.aimValid = false;
-    return;
-  }
-  if (uiHit) { state.aimValid = false; return; }
-  const hit = raycaster.ray.intersectPlane(pourPlane, aimPoint);
-  if (hit) {
-    state.aim.copy(aimPoint);
-    workstation.worldToLocal(state.aim);
-    state.aim.y = surfaceY;
-    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < 0.94;
-  } else state.aimValid = false;
-  const source = controller.userData.inputSource;
-  const gamepad = source?.gamepad;
-  if (gamepad && gamepad.buttons.length > 0) {
-    const trigger = gamepad.buttons[0];
-    if (trigger && trigger.pressed !== state.pouring) setPouring(trigger.pressed);
-  }
+function flightTime(targetY) {
+  const h = tipWorld.y - targetY;
+  return h >= 0 ? (jetVelocity.y + Math.sqrt(jetVelocity.y ** 2 + 2 * gravity * h)) / gravity : 0;
 }
 
-function updateDesktopJug() {
-  if (renderer.xr.isPresenting) return;
-  const targetX = THREE.MathUtils.clamp(state.aim.x, -1.35, 1.35);
-  const targetZ = THREE.MathUtils.clamp(state.aim.z - 0.43, -1.45, 1.05);
-  const targetY = surfaceY + 0.11 + state.height * 0.06;
-  const localTarget = workstation.localToWorld(new THREE.Vector3(targetX, targetY, targetZ));
-  jug.position.x = THREE.MathUtils.damp(jug.position.x, localTarget.x, 8, 1 / 60);
-  jug.position.z = THREE.MathUtils.damp(jug.position.z, localTarget.z, 8, 1 / 60);
-  jug.position.y = THREE.MathUtils.damp(jug.position.y, localTarget.y, 8, 1 / 60);
-  jug.rotation.set(0, 0, 0);
-  if (state.pouring) jug.rotation.x = THREE.MathUtils.damp(jug.rotation.x, -0.18 - state.flow * 0.018, 5, 1 / 60);
-  else jug.rotation.x = THREE.MathUtils.damp(jug.rotation.x, 0, 5, 1 / 60);
+function jetPoint(t, target) {
+  target.copy(tipWorld).addScaledVector(jetVelocity, t);
+  target.y -= 0.5 * gravity * t * t;
+}
+
+function alignWorkstation(frame, space) {
+  const viewer = frame.getViewerPose(space);
+  if (!viewer) return;
+  const { position, orientation } = viewer.transform;
+  viewRotation.set(orientation.x, orientation.y, orientation.z, orientation.w);
+  forward.set(0, 0, -1).applyQuaternion(viewRotation);
+  forward.y = 0;
+  if (forward.lengthSq() < 0.01) return;
+  forward.normalize();
+  workstation.rotation.y = Math.atan2(-forward.x, -forward.z);
+  workstation.position.set(position.x + forward.x * 0.56, 0, position.z + forward.z * 0.56);
+  pendingAlignment = false;
+}
+
+function updateXRPour(frame) {
+  const session = renderer.xr.getSession();
+  const space = renderer.xr.getReferenceSpace();
+  activeFlow = 0;
+  activeHeight = 0;
+  state.aimValid = false;
+  if (!frame || !space || session.visibilityState !== 'visible') return;
+  if (pendingAlignment) alignWorkstation(frame, space);
+  if (pendingAlignment) return;
+
+  const source = requestedSource || xrSource;
+  const pose = source?.gripSpace && frame.getPose(source.gripSpace, space);
+  if (!pose || pose.emulatedPosition) {
+    jug.visible = !xrSource;
+    if (!xrSource) {
+      jug.position.set(0.11, tableSize.height + 0.035, 0.01);
+      workstation.localToWorld(jug.position);
+      jug.quaternion.copy(workstation.quaternion);
+    }
+    return;
+  }
+  const { position, orientation } = pose.transform;
+  gripRotation.set(orientation.x, orientation.y, orientation.z, orientation.w);
+  if (requestedSource) {
+    xrSource = requestedSource;
+    requestedSource = null;
+    gripOffset.copy(gripRotation).invert().multiply(workstation.quaternion);
+  }
+  jug.visible = true;
+  jug.position.set(position.x, position.y, position.z);
+  jug.quaternion.copy(gripRotation).multiply(gripOffset);
+  tipWorld.copy(spoutOffset).applyQuaternion(jug.quaternion).add(jug.position);
+  activeHeight = Math.max(0, (tipWorld.y - surfaceY) * 100);
+
+  forward.set(0, 0, -1).applyQuaternion(jug.quaternion);
+  const pitch = Math.asin(THREE.MathUtils.clamp(-forward.y, -1, 1));
+  const fill = THREE.MathUtils.clamp(state.milkMl / initialMilkMl, 0, 1);
+  const startAngle = THREE.MathUtils.degToRad(32 - 17 * fill);
+  const fullAngle = THREE.MathUtils.degToRad(76 - 10 * fill);
+  if (state.milkMl <= 0.01 || tipWorld.y <= tableSize.height) return;
+  activeFlow = 9 * THREE.MathUtils.smoothstep(pitch, startAngle, fullAngle);
+
+  jetVelocity.copy(forward).multiplyScalar(0.09 + 0.031 * activeFlow);
+  const cupRimY = tableSize.height + cupRimHeight;
+  const surfaceTime = flightTime(surfaceY);
+  if (surfaceTime > 0) {
+    jetPoint(surfaceTime, state.aim);
+    workstation.worldToLocal(state.aim);
+    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
+    if (state.aimValid && tipWorld.y > cupRimY) {
+      jetPoint(flightTime(cupRimY), aimPoint);
+      workstation.worldToLocal(aimPoint);
+      state.aimValid = Math.hypot(aimPoint.x, aimPoint.z) < cupOpeningRadius;
+    }
+  }
+  jetSeconds = state.aimValid ? surfaceTime : flightTime(tableSize.height);
+}
+
+function updateDesktopPour() {
+  jug.visible = true;
+  activeFlow = state.pouring && state.aimValid ? state.flow : 0;
+  activeHeight = state.height;
+  jug.rotation.set(activeFlow > 0 ? -0.65 : -0.12, Math.PI, 0, 'YXZ');
+  const limit = 0.070;
+  tipWorld.set(
+    THREE.MathUtils.clamp(state.aim.x, -limit, limit),
+    surfaceY + state.height / 100,
+    THREE.MathUtils.clamp(state.aim.z, -limit, limit),
+  );
+  jug.position.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(jug.quaternion));
+  jetVelocity.set(0, 0, 0);
+  jetSeconds = flightTime(surfaceY);
 }
 
 function updateStream() {
-  if (!state.pouring || state.milkMl <= 0 || !state.aimValid) { stream.visible = false; streamGlow.intensity = 0; return; }
-  jug.updateWorldMatrix(true, false);
-  jug.localToWorld(tipWorld.copy(tip.position));
-  lowerPoint.copy(state.aim);
-  workstation.localToWorld(lowerPoint);
-  const length = Math.max(0.09, tipWorld.distanceTo(lowerPoint));
-  stream.position.copy(tipWorld).add(lowerPoint).multiplyScalar(0.5);
-  streamAxis.copy(lowerPoint).sub(tipWorld).normalize();
-  tmpQuat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), streamAxis);
-  stream.quaternion.copy(tmpQuat);
-  stream.scale.set(1, length, 1);
-  stream.visible = true;
-  streamGlow.position.copy(lowerPoint).add(new THREE.Vector3(0, 0.08, 0));
-  streamGlow.intensity = 0.65 + state.flow * 0.2;
-}
-
-function updateRing(dt) {
-  ring.position.x = state.aim.x;
-  ring.position.z = state.aim.z;
-  const nearCup = state.aimValid;
-  ring.visible = nearCup;
-  const pulse = 1 + Math.sin(performance.now() * 0.004) * 0.11;
-  ring.scale.setScalar(pulse);
-  ring.material.opacity = state.pouring ? 0.95 : 0.58;
-}
-
-function recordFrame(dt) {
-  state.elapsed += dt;
-  if (!state.pouring || !state.aimValid) return;
-  state.milkMl = Math.max(0, state.milkMl - state.flow * dt);
-  updateStatus();
-  if (state.milkMl <= 0) { setPouring(false); say('奶缸已空 · 清杯后可重新开始'); return; }
-  state.lastRecord += dt;
-  if (state.lastRecord >= 1 / 30) {
-    state.recording.push({ x: state.aim.x, z: state.aim.z, flow: state.flow, height: state.height, dt: state.lastRecord });
-    state.lastRecord = 0;
+  stream.visible = activeFlow > 0.05 && jetSeconds > 0;
+  if (!stream.visible) return;
+  const radius = 0.0011 + Math.sqrt(activeFlow / 9) * 0.0014;
+  previousPoint.copy(tipWorld);
+  for (let i = 0; i < streamSegments; i++) {
+    jetPoint(jetSeconds * (i + 1) / streamSegments, nextPoint);
+    segment.position.copy(previousPoint).lerp(nextPoint, 0.5);
+    const length = aimPoint.copy(nextPoint).sub(previousPoint).length();
+    segment.quaternion.setFromUnitVectors(vertical, aimPoint.normalize());
+    segment.scale.set(radius, length + 0.0005, radius);
+    segment.updateMatrix();
+    stream.setMatrixAt(i, segment.matrix);
+    previousPoint.copy(nextPoint);
   }
+  stream.instanceMatrix.needsUpdate = true;
+}
+
+function updateRing() {
+  ring.visible = state.aimValid && (!state.vr || activeFlow > 0.05);
+  ring.position.set(state.aim.x, surfaceY + 0.0005, state.aim.z);
+  ring.material.opacity = state.pouring ? 0.80 : 0.52;
+}
+
+function applyPour(dt, replaying) {
+  if (activeFlow <= 0.05) return false;
+  const available = Math.min(state.milkMl, activeFlow * dt);
+  const incoming = state.aimValid ? Math.min(capacityMl - state.cupMl, available) : 0;
+  state.milkMl -= available;
+  if (!replaying) state.elapsed += dt;
+  if (incoming > 0) {
+    fluid.step(dt, true, state.aim.x / surfaceRadius, state.aim.z / surfaceRadius, incoming / dt, activeHeight);
+    if (!replaying) {
+      state.recording.push({ x: state.aim.x, z: state.aim.z, flow: incoming / dt, height: activeHeight, dt });
+    }
+    state.cupMl += incoming;
+    updateLiquidLevel();
+  }
+  state.lastPourAt = performance.now();
+  if (state.milkMl <= 0.01) {
+    if (!state.vr) setPouring(false);
+    say('奶缸已空');
+  }
+  return incoming > 0;
 }
 
 function updateReplay(dt) {
   if (!state.replay) return false;
-  state.replay.time += dt;
   const current = state.replay.samples[state.replay.index];
   if (!current) { state.replay = null; say('回放完成'); return false; }
   state.aim.set(current.x, surfaceY, current.z);
@@ -642,9 +686,9 @@ function updateReplay(dt) {
   document.querySelector('#flowValue').textContent = state.flow.toFixed(1);
   document.querySelector('#heightValue').textContent = state.height.toFixed(1);
   styleRange(flowSlider); styleRange(heightSlider);
-  const totalDt = Math.max(current.dt, 1 / 30);
-  if (state.replay.time >= totalDt) {
-    state.replay.time -= totalDt;
+  state.replay.time += dt;
+  while (state.replay.index < state.replay.samples.length && state.replay.time >= state.replay.samples[state.replay.index].dt) {
+    state.replay.time -= state.replay.samples[state.replay.index].dt;
     state.replay.index++;
   }
   return true;
@@ -666,29 +710,38 @@ window.addEventListener('resize', resize);
 resize();
 
 renderer.xr.addEventListener('sessionstart', () => {
+  const session = renderer.xr.getSession();
   state.vr = true;
-  workstation.position.set(0, 0.76, -0.82);
-  floor.position.y = 0;
-  pourPlane.constant = -(surfaceY + workstation.position.y);
-  hudGroup.visible = true;
+  state.replay = null;
+  mouseDown = false;
+  pendingAlignment = true;
+  hudPanel.visible = true;
+  session.addEventListener('select', ({ inputSource }) => {
+    if (inputSource.gripSpace) requestedSource = inputSource;
+  });
+  session.addEventListener('inputsourceschange', ({ removed }) => {
+    if (removed.includes(xrSource)) xrSource = null;
+    if (removed.includes(requestedSource)) requestedSource = null;
+  });
   drawVRPanel();
   document.querySelector('#vrLabel').textContent = '退出 VR';
-  document.querySelector('#sceneHint').textContent = '用右手控制器指向杯面，按下扳机开始注奶';
-  document.querySelector('#statusText').textContent = 'PICO VR 已连接';
-  say('PICO WebXR 已启动 · 右手扳机倒奶');
+  document.querySelector('#sceneHint').lastElementChild.textContent = '握住手柄，像端着直立的奶缸，按一下扳机校准';
+  updateStatus();
 });
 renderer.xr.addEventListener('sessionend', () => {
   state.vr = false;
+  xrSource = null;
+  requestedSource = null;
   workstation.position.set(0, 0, 0);
-  floor.position.y = -0.29;
-  pourPlane.constant = -surfaceY;
-  hudGroup.visible = false;
-  for (const controller of controllers) controller.userData.adjusting = null;
-  scene.attach(jug);
+  workstation.rotation.y = 0;
+  hudPanel.visible = false;
+  positionDesktopCamera();
+  resize();
+  state.aim.set(0, surfaceY, 0);
   state.aimValid = true;
   setPouring(false);
   document.querySelector('#vrLabel').textContent = '进入 VR';
-  document.querySelector('#sceneHint').textContent = '移动光标选择落点，按住鼠标开始注奶';
+  document.querySelector('#sceneHint').lastElementChild.textContent = '移动光标选择落点，按住鼠标开始注奶';
   updateStatus();
 });
 
@@ -698,7 +751,7 @@ document.querySelector('#vrButton').addEventListener('click', async () => {
   try {
     const supported = await navigator.xr.isSessionSupported('immersive-vr');
     if (!supported) { say('未检测到沉浸式 VR 支持，请在 PICO 浏览器和头显模式中打开'); return; }
-    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    const session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
     await renderer.xr.setSession(session);
   } catch (error) {
     const name = error instanceof Error ? error.name : 'XR error';
@@ -706,27 +759,29 @@ document.querySelector('#vrButton').addEventListener('click', async () => {
   }
 });
 
-function animate() {
+let lastUIAt = 0;
+function animate(now, frame) {
   const frameDt = Math.min(clock.getDelta(), 0.05);
-  updateXRInput();
-  if (!renderer.xr.isPresenting && !mouseDown && !pourButton.matches(':active')) setPouring(false);
-  updateDesktopJug();
-  const replaying = updateReplay(frameDt);
-  if (replaying) setPouring(true);
-  else if (state.replay === null && !mouseDown && !renderer.xr.isPresenting && !pourButton.matches(':active')) setPouring(false);
-  if (state.pouring && state.aimValid) {
-    fluid.step(Math.min(frameDt, 1 / 45), true, state.aim.x, state.aim.z, state.flow, state.height);
-    if (!replaying) recordFrame(frameDt);
-  } else if (performance.now() - state.lastPourAt < 1800) {
-    fluid.step(Math.min(frameDt, 1 / 45), false, state.aim.x, state.aim.z, state.flow, state.height);
+  const replaying = !state.vr && updateReplay(frameDt);
+  if (state.vr) {
+    updateXRPour(frame);
+    setPouring(activeFlow > 0.05);
+  } else {
+    setPouring(replaying || mouseDown || pourButton.matches(':active'));
+    updateDesktopPour();
+  }
+  const enteringCup = frameDt > 0 && applyPour(frameDt, replaying);
+  if (!enteringCup && performance.now() - state.lastPourAt < 1800) {
+    fluid.step(frameDt, false, 0, 0, 0, 0);
   }
   updateStream();
-  updateRing(frameDt);
-  if (state.vr && Math.floor(performance.now() / 60) !== animate.lastHudFrame) {
-    animate.lastHudFrame = Math.floor(performance.now() / 60);
-    drawVRPanel();
+  updateRing();
+  if (now - lastUIAt > 110) {
+    lastUIAt = now;
+    if (state.vr) drawVRPanel();
+    updateStatus();
+    updateTimer();
   }
-  updateTimer();
   renderer.render(scene, camera);
 }
 renderer.setAnimationLoop(animate);
