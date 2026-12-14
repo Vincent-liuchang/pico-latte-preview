@@ -1,4 +1,6 @@
 import * as THREE from './vendor/three.module.js';
+import { CupSurface } from './cup-surface.js';
+import { MilkJet, PitcherSurface } from './pour-visuals.js';
 
 // All distances use WebXR meters. Cup and pitcher dimensions exclude their handles.
 const tableSize = { width: 1.20, depth: 0.60, height: 0.75, thickness: 0.028 };
@@ -129,34 +131,17 @@ function updateLiquidLevel() {
   pourPlane.constant = -surfaceY;
 }
 
-const surfaceResolution = 192;
-const simCanvas = document.createElement('canvas');
-simCanvas.width = surfaceResolution;
-simCanvas.height = surfaceResolution;
-const simContext = simCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
-const initialImage = simContext.createImageData(surfaceResolution, surfaceResolution);
-for (let py = 0; py < surfaceResolution; py++) {
-  for (let px = 0; px < surfaceResolution; px++) {
-    const nx = (px / (surfaceResolution - 1) - 0.5) * 2;
-    const nz = (py / (surfaceResolution - 1) - 0.5) * 2;
-    const dist = Math.hypot(nx, nz);
-    const i = (py * surfaceResolution + px) * 4;
-    const ripple = Math.sin(dist * 31 + Math.sin(nx * 15) * 0.6) * 3 + Math.cos(nz * 18 + nx * 7) * 2;
-    const inside = dist < 0.965;
-    initialImage.data[i] = inside ? 73 + ripple : 48;
-    initialImage.data[i + 1] = inside ? 39 + ripple * 0.65 : 31;
-    initialImage.data[i + 2] = inside ? 23 + ripple * 0.38 : 23;
-    initialImage.data[i + 3] = 255;
-  }
-}
-simContext.putImageData(initialImage, 0, 0);
-const surfaceTexture = new THREE.CanvasTexture(simCanvas);
+const surfaceResolution = 160;
+const surfaceCanvas = document.createElement('canvas');
+surfaceCanvas.width = surfaceCanvas.height = surfaceResolution;
+const surfaceTexture = new THREE.CanvasTexture(surfaceCanvas);
 surfaceTexture.colorSpace = THREE.SRGBColorSpace;
-surfaceTexture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
-surfaceTexture.needsUpdate = true;
+surfaceTexture.generateMipmaps = false;
+surfaceTexture.minFilter = THREE.LinearFilter;
+const fluid = new CupSurface(surfaceCanvas, () => { surfaceTexture.needsUpdate = true; });
 const coffeeDisk = new THREE.Mesh(
-  new THREE.CircleGeometry(1, 64),
-  new THREE.MeshStandardMaterial({ map: surfaceTexture, roughness: 0.29 }),
+  new THREE.CircleGeometry(1, 72),
+  new THREE.MeshPhysicalMaterial({ map: surfaceTexture, roughness: 0.32, clearcoat: 0.56, clearcoatRoughness: 0.24 }),
 );
 coffeeDisk.rotation.x = -Math.PI / 2;
 cup.add(coffeeDisk);
@@ -194,19 +179,24 @@ lip.setAttribute('position', new THREE.Float32BufferAttribute([
 lip.setIndex([0, 1, 3, 3, 1, 4, 1, 2, 5, 1, 5, 4]);
 lip.computeVertexNormals();
 jugBody.add(new THREE.Mesh(lip, steel));
-const spoutOffset = new THREE.Vector3(0, 0.065, -0.043).add(jugBody.position);
+const spout = new THREE.Vector3(0, 0.065, -0.043);
+const spoutOffset = spout.clone().add(jugBody.position);
+const pitcherMilk = new PitcherSurface(jugBody);
+const feedGeometry = new THREE.BufferGeometry();
+feedGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+  -0.0045, 0.0651, -0.0260, 0.0045, 0.0651, -0.0260,
+  -0.0022, 0.0646, -0.0350, 0.0022, 0.0646, -0.0350,
+  -0.0017, 0.0650, -0.0430, 0.0017, 0.0650, -0.0430,
+], 3));
+feedGeometry.setIndex([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
+feedGeometry.computeVertexNormals();
+const milkLip = new THREE.Mesh(feedGeometry, new THREE.MeshStandardMaterial({
+  color: '#f3e4c7', roughness: 0.42, side: THREE.DoubleSide,
+}));
+milkLip.visible = false;
+jugBody.add(milkLip);
 scene.add(jug);
-
-const streamSegments = 12;
-const stream = new THREE.InstancedMesh(
-  new THREE.CylinderGeometry(0.85, 1, 1, 8),
-  new THREE.MeshStandardMaterial({ color: '#fff0d8', roughness: 0.48 }),
-  streamSegments,
-);
-stream.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-stream.frustumCulled = false;
-stream.visible = false;
-scene.add(stream);
+const jet = new MilkJet(scene);
 
 const mugShadow = new THREE.Mesh(
   new THREE.CircleGeometry(0.052, 40),
@@ -216,145 +206,6 @@ mugShadow.rotation.x = -Math.PI / 2;
 mugShadow.position.set(0.007, tableSize.height + 0.0001, 0.007);
 mugShadow.scale.set(1.13, 0.85, 1);
 workstation.add(mugShadow);
-
-const count = 72;
-const total = count * count;
-const ix = (x, y) => y * count + x;
-class SurfaceFluid {
-  constructor() {
-    this.u = new Float32Array(total); this.u2 = new Float32Array(total);
-    this.v = new Float32Array(total); this.v2 = new Float32Array(total);
-    this.pressure = new Float32Array(total); this.pressure2 = new Float32Array(total);
-    this.divergence = new Float32Array(total);
-    this.milk = new Float32Array(total); this.milk2 = new Float32Array(total);
-    this.foam = new Float32Array(total); this.foam2 = new Float32Array(total);
-    this.pixels = simContext.createImageData(surfaceResolution, surfaceResolution);
-    this.renderClock = 0;
-  }
-  reset() {
-    for (const key of ['u', 'u2', 'v', 'v2', 'pressure', 'pressure2', 'divergence', 'milk', 'milk2', 'foam', 'foam2']) this[key].fill(0);
-    this.renderTexture(0);
-  }
-  sample(field, x, y) {
-    const x0 = Math.max(1, Math.min(count - 2, Math.floor(x)));
-    const y0 = Math.max(1, Math.min(count - 2, Math.floor(y)));
-    const fx = x - x0; const fy = y - y0;
-    const a = field[ix(x0, y0)] * (1 - fx) + field[ix(x0 + 1, y0)] * fx;
-    const b = field[ix(x0, y0 + 1)] * (1 - fx) + field[ix(x0 + 1, y0 + 1)] * fx;
-    return a * (1 - fy) + b * fy;
-  }
-  advect(src, dst, u, v, dt, fade) {
-    for (let y = 1; y < count - 1; y++) {
-      for (let x = 1; x < count - 1; x++) {
-        const i = ix(x, y);
-        const px = x - u[i] * dt * count * 0.68;
-        const py = y - v[i] * dt * count * 0.68;
-        dst[i] = this.sample(src, px, py) * fade;
-      }
-    }
-    for (let x = 0; x < count; x++) { dst[ix(x, 0)] = 0; dst[ix(x, count - 1)] = 0; }
-    for (let y = 0; y < count; y++) { dst[ix(0, y)] = 0; dst[ix(count - 1, y)] = 0; }
-  }
-  addJet(x, z, rate, height, dt) {
-    const gx = Math.round((x * 0.5 + 0.5) * (count - 1));
-    const gy = Math.round((z * 0.5 + 0.5) * (count - 1));
-    const radius = 4.3 + rate * 0.13;
-    const heightMix = THREE.MathUtils.clamp((height - 1) / 15, 0, 1);
-    const foamYield = 0.98 - heightMix * 0.67;
-    const amount = rate * dt * 0.105;
-    for (let oy = -12; oy <= 12; oy++) {
-      const yy = gy + oy;
-      if (yy < 2 || yy > count - 3) continue;
-      for (let ox = -12; ox <= 12; ox++) {
-        const xx = gx + ox;
-        if (xx < 2 || xx > count - 3) continue;
-        const rx = ox / radius; const ry = oy / radius;
-        const d2 = rx * rx + ry * ry;
-        if (d2 > 9) continue;
-        const i = ix(xx, yy);
-        const g = Math.exp(-d2 * 0.83);
-        const dx = (xx - gx) / count; const dy = (yy - gy) / count;
-        const swirl = rate * 0.9 * g;
-        this.u[i] += ((dx * 2.3 - dy * 1.3) * swirl) * dt;
-        this.v[i] += ((dy * 2.3 + dx * 1.3) * swirl) * dt;
-        this.milk[i] = Math.min(1, this.milk[i] + amount * g * (1 - heightMix * 0.16));
-        this.foam[i] = Math.min(1, this.foam[i] + amount * g * foamYield * 1.55);
-      }
-    }
-  }
-  project() {
-    for (let y = 1; y < count - 1; y++) {
-      for (let x = 1; x < count - 1; x++) {
-        const i = ix(x, y);
-        this.divergence[i] = -0.5 * (this.u[ix(x + 1, y)] - this.u[ix(x - 1, y)] + this.v[ix(x, y + 1)] - this.v[ix(x, y - 1)]);
-        this.pressure[i] = 0;
-      }
-    }
-    for (let k = 0; k < 5; k++) {
-      for (let y = 1; y < count - 1; y++) {
-        for (let x = 1; x < count - 1; x++) {
-          const i = ix(x, y);
-          this.pressure2[i] = (this.divergence[i] + this.pressure[ix(x - 1, y)] + this.pressure[ix(x + 1, y)] + this.pressure[ix(x, y - 1)] + this.pressure[ix(x, y + 1)]) * 0.25;
-        }
-      }
-      const p = this.pressure; this.pressure = this.pressure2; this.pressure2 = p;
-    }
-    for (let y = 2; y < count - 2; y++) {
-      for (let x = 2; x < count - 2; x++) {
-        const i = ix(x, y);
-        this.u[i] -= 0.5 * (this.pressure[ix(x + 1, y)] - this.pressure[ix(x - 1, y)]);
-        this.v[i] -= 0.5 * (this.pressure[ix(x, y + 1)] - this.pressure[ix(x, y - 1)]);
-      }
-    }
-  }
-  step(dt, pouring, x, z, flow, height) {
-    if (pouring) this.addJet(x, z, flow, height, dt);
-    this.advect(this.u, this.u2, this.u, this.v, dt, 0.994);
-    this.advect(this.v, this.v2, this.u, this.v, dt, 0.994);
-    [this.u, this.u2] = [this.u2, this.u];
-    [this.v, this.v2] = [this.v2, this.v];
-    this.project();
-    this.advect(this.milk, this.milk2, this.u, this.v, dt, 0.9995);
-    this.advect(this.foam, this.foam2, this.u, this.v, dt, 0.9988);
-    [this.milk, this.milk2] = [this.milk2, this.milk];
-    [this.foam, this.foam2] = [this.foam2, this.foam];
-    this.renderClock += dt;
-    if (this.renderClock > 1 / 24) { this.renderTexture(this.renderClock); this.renderClock = 0; }
-  }
-  renderTexture(time) {
-    const data = this.pixels.data;
-    const smooth = (x) => x * x * (3 - 2 * x);
-    for (let py = 0; py < surfaceResolution; py++) {
-      const gy = py / (surfaceResolution - 1) * (count - 1);
-      for (let px = 0; px < surfaceResolution; px++) {
-        const gx = px / (surfaceResolution - 1) * (count - 1);
-        const i = (py * surfaceResolution + px) * 4;
-        const dx = (px / (surfaceResolution - 1) - 0.5) * 2; const dy = (py / (surfaceResolution - 1) - 0.5) * 2;
-        const d = Math.hypot(dx, dy);
-        const edge = smooth(THREE.MathUtils.clamp((0.97 - d) * 19, 0, 1));
-        const milk = THREE.MathUtils.clamp(this.sample(this.milk, gx, gy), 0, 1);
-        const foam = THREE.MathUtils.clamp(this.sample(this.foam, gx, gy), 0, 1);
-        const vel = Math.min(1, Math.hypot(this.sample(this.u, gx, gy), this.sample(this.v, gx, gy)) * 2.6);
-        const waves = Math.sin(d * 53 + Math.sin(dx * 14 + time) * 0.72 + Math.cos(dy * 13) * 0.5) * 0.026;
-        const rings = Math.sin(d * 84 + Math.atan2(dy, dx) * 3.4 + time * 0.55) * 0.02 * (milk + foam);
-        let coffee = 0.13 + milk * 0.27 + waves + rings;
-        let white = smooth(THREE.MathUtils.clamp(foam * 1.6 + milk * 0.16, 0, 1));
-        white *= 0.88 + Math.max(0, waves + rings) * 1.4 - vel * 0.09;
-        const speck = Math.sin(px * 12.989 + py * 78.233) * Math.cos(py * 4.11 + px * 0.9) * 0.012;
-        const r = (41 + coffee * 160) * (1 - white) + (232 + speck * 255) * white;
-        const g = (22 + coffee * 105) * (1 - white) + (223 + speck * 205) * white;
-        const b = (14 + coffee * 56) * (1 - white) + (201 + speck * 190) * white;
-        data[i] = Math.max(0, Math.min(255, r * edge + 26 * (1 - edge)));
-        data[i + 1] = Math.max(0, Math.min(255, g * edge + 18 * (1 - edge)));
-        data[i + 2] = Math.max(0, Math.min(255, b * edge + 12 * (1 - edge)));
-        data[i + 3] = 255;
-      }
-    }
-    simContext.putImageData(this.pixels, 0, 0);
-    surfaceTexture.needsUpdate = true;
-  }
-}
-const fluid = new SurfaceFluid();
 
 const hudCanvas = document.createElement('canvas');
 hudCanvas.width = 640;
@@ -376,10 +227,6 @@ const pointer = new THREE.Vector2();
 const aimPoint = new THREE.Vector3();
 const tipWorld = new THREE.Vector3();
 const jetVelocity = new THREE.Vector3();
-const previousPoint = new THREE.Vector3();
-const nextPoint = new THREE.Vector3();
-const vertical = new THREE.Vector3(0, 1, 0);
-const segment = new THREE.Object3D();
 const clock = new THREE.Clock();
 const gravity = 9.81;
 let jetSeconds = 0;
@@ -436,7 +283,7 @@ function updateStatus() {
 }
 
 function setPouring(value) {
-  const next = Boolean(value) && state.milkMl > 0;
+  const next = Boolean(value) && state.milkMl > 0.01;
   if (state.pouring === next) return;
   state.pouring = next;
   if (next) {
@@ -498,6 +345,7 @@ styleRange(flowSlider); styleRange(heightSlider);
 
 function refillCup() {
   fluid.reset();
+  jet.reset();
   state.milkMl = initialMilkMl;
   state.cupMl = initialCoffeeMl;
   updateLiquidLevel();
@@ -521,6 +369,7 @@ document.querySelector('#replayButton').addEventListener('click', () => {
   if (state.recording.length < 2) { say('先完成一笔倒奶，再回放你的动作'); return; }
   const take = state.recording.map((sample) => ({ ...sample }));
   fluid.reset();
+  jet.reset();
   state.milkMl = initialMilkMl;
   state.cupMl = initialCoffeeMl;
   updateLiquidLevel();
@@ -554,7 +403,7 @@ function alignWorkstation(frame, space) {
   pendingAlignment = false;
 }
 
-function updateXRPour(frame) {
+function updateXRPour(frame, dt) {
   const session = renderer.xr.getSession();
   const space = renderer.xr.getReferenceSpace();
   activeFlow = 0;
@@ -572,6 +421,7 @@ function updateXRPour(frame) {
       jug.position.set(0.11, tableSize.height + 0.035, 0.01);
       workstation.localToWorld(jug.position);
       jug.quaternion.copy(workstation.quaternion);
+      pitcherMilk.update(dt, jug.quaternion, state.milkMl);
     }
     return;
   }
@@ -589,14 +439,13 @@ function updateXRPour(frame) {
   activeHeight = Math.max(0, (tipWorld.y - surfaceY) * 100);
 
   forward.set(0, 0, -1).applyQuaternion(jug.quaternion);
+  pitcherMilk.update(dt, jug.quaternion, state.milkMl);
   const pitch = Math.asin(THREE.MathUtils.clamp(-forward.y, -1, 1));
-  const fill = THREE.MathUtils.clamp(state.milkMl / initialMilkMl, 0, 1);
-  const startAngle = THREE.MathUtils.degToRad(32 - 17 * fill);
-  const fullAngle = THREE.MathUtils.degToRad(76 - 10 * fill);
+  const tilt = THREE.MathUtils.smoothstep(pitch, 0.07, 0.43);
+  const head = pitcherMilk.headAt(spout);
   if (state.milkMl <= 0.01 || tipWorld.y <= tableSize.height) return;
-  activeFlow = 9 * THREE.MathUtils.smoothstep(pitch, startAngle, fullAngle);
-
-  jetVelocity.copy(forward).multiplyScalar(0.09 + 0.031 * activeFlow);
+  activeFlow = 9 * tilt * THREE.MathUtils.smoothstep(head, -0.001, 0.023);
+  jetVelocity.copy(forward).multiplyScalar(0.16 + 0.035 * activeFlow);
   const cupRimY = tableSize.height + cupRimHeight;
   const surfaceTime = flightTime(surfaceY);
   if (surfaceTime > 0) {
@@ -609,14 +458,26 @@ function updateXRPour(frame) {
       state.aimValid = Math.hypot(aimPoint.x, aimPoint.z) < cupOpeningRadius;
     }
   }
-  jetSeconds = state.aimValid ? surfaceTime : flightTime(tableSize.height);
+  if (state.aimValid) {
+    jetSeconds = surfaceTime;
+  } else {
+    const tableTime = flightTime(tableSize.height);
+    jetPoint(tableTime, aimPoint);
+    workstation.worldToLocal(aimPoint);
+    const aboveTable = Math.abs(aimPoint.x) <= tableSize.width / 2
+      && Math.abs(aimPoint.z - tableZ) <= tableSize.depth / 2;
+    jetSeconds = aboveTable ? tableTime : flightTime(0);
+  }
 }
 
-function updateDesktopPour() {
+function updateDesktopPour(dt) {
   jug.visible = true;
   activeFlow = state.pouring && state.aimValid ? state.flow : 0;
   activeHeight = state.height;
-  jug.rotation.set(activeFlow > 0 ? -0.65 : -0.12, Math.PI, 0, 'YXZ');
+  const empty = 1 - state.milkMl / initialMilkMl;
+  const tilt = activeFlow > 0 ? 0.70 + empty * 0.52 : 0;
+  jug.rotation.set(-tilt, Math.PI, 0, 'YXZ');
+  pitcherMilk.update(dt, jug.quaternion, state.milkMl);
   const limit = 0.070;
   tipWorld.set(
     THREE.MathUtils.clamp(state.aim.x, -limit, limit),
@@ -624,54 +485,69 @@ function updateDesktopPour() {
     THREE.MathUtils.clamp(state.aim.z, -limit, limit),
   );
   jug.position.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(jug.quaternion));
-  jetVelocity.set(0, 0, 0);
+  jetVelocity.set(0, -0.22 - activeFlow * 0.024, 0);
   jetSeconds = flightTime(surfaceY);
 }
 
-function updateStream() {
-  stream.visible = activeFlow > 0.05 && jetSeconds > 0;
-  if (!stream.visible) return;
-  const radius = 0.0011 + Math.sqrt(activeFlow / 9) * 0.0014;
-  previousPoint.copy(tipWorld);
-  for (let i = 0; i < streamSegments; i++) {
-    jetPoint(jetSeconds * (i + 1) / streamSegments, nextPoint);
-    segment.position.copy(previousPoint).lerp(nextPoint, 0.5);
-    const length = aimPoint.copy(nextPoint).sub(previousPoint).length();
-    segment.quaternion.setFromUnitVectors(vertical, aimPoint.normalize());
-    segment.scale.set(radius, length + 0.0005, radius);
-    segment.updateMatrix();
-    stream.setMatrixAt(i, segment.matrix);
-    previousPoint.copy(nextPoint);
-  }
-  stream.instanceMatrix.needsUpdate = true;
-}
-
 function updateRing() {
-  ring.visible = state.aimValid && (!state.vr || activeFlow > 0.05);
+  ring.visible = state.aimValid && !state.vr && activeFlow <= 0.03;
   ring.position.set(state.aim.x, surfaceY + 0.0005, state.aim.z);
   ring.material.opacity = state.pouring ? 0.80 : 0.52;
 }
 
-function applyPour(dt, replaying) {
-  if (activeFlow <= 0.05) return false;
-  const available = Math.min(state.milkMl, activeFlow * dt);
-  const incoming = state.aimValid ? Math.min(capacityMl - state.cupMl, available) : 0;
-  state.milkMl -= available;
-  if (!replaying) state.elapsed += dt;
+function advanceMilk(dt, replaying) {
+  let incoming = 0;
+  let meanX = 0;
+  let meanZ = 0;
+  let meanHeight = 0;
+  let meanSpeed = 0;
+  let meanVX = 0;
+  let meanVZ = 0;
+  jet.advance(dt, ({ impact, volume }) => {
+    const amount = Math.min(capacityMl - state.cupMl - incoming, volume);
+    if (amount <= 0) return;
+    incoming += amount;
+    meanX += amount * impact.x;
+    meanZ += amount * impact.z;
+    meanHeight += amount * impact.height;
+    meanSpeed += amount * impact.speed;
+    meanVX += amount * impact.streamX;
+    meanVZ += amount * impact.streamZ;
+  });
+
+  if (activeFlow > 0.03 && jetSeconds > 0 && state.milkMl > 0.01) {
+    const volume = Math.min(state.milkMl, activeFlow * dt);
+    const yaw = workstation.rotation.y;
+    const impact = state.aimValid ? {
+      x: state.aim.x, z: state.aim.z, height: activeHeight,
+      speed: gravity * jetSeconds - jetVelocity.y,
+      streamX: Math.cos(yaw) * jetVelocity.x - Math.sin(yaw) * jetVelocity.z,
+      streamZ: Math.sin(yaw) * jetVelocity.x + Math.cos(yaw) * jetVelocity.z,
+    } : null;
+    jet.emit({
+      position: tipWorld, velocity: jetVelocity, impact, volume, rate: volume / dt, duration: jetSeconds,
+    });
+    state.milkMl -= volume;
+    if (!replaying) state.elapsed += dt;
+    if (state.milkMl <= 0.01) say('奶缸已空');
+  }
+
   if (incoming > 0) {
-    fluid.step(dt, true, state.aim.x / surfaceRadius, state.aim.z / surfaceRadius, incoming / dt, activeHeight);
-    if (!replaying) {
-      state.recording.push({ x: state.aim.x, z: state.aim.z, flow: incoming / dt, height: activeHeight, dt });
-    }
+    const x = meanX / incoming;
+    const z = meanZ / incoming;
+    const rate = incoming / dt;
+    const height = meanHeight / incoming;
+    fluid.step(dt, {
+      x: x / surfaceRadius, z: z / surfaceRadius, rate, height,
+      speed: meanSpeed / incoming, streamX: meanVX / incoming, streamZ: meanVZ / incoming,
+    });
+    if (!replaying) state.recording.push({ x, z, flow: rate, height, dt });
     state.cupMl += incoming;
     updateLiquidLevel();
+    state.lastPourAt = performance.now();
+  } else if (performance.now() - state.lastPourAt < 1700) {
+    fluid.step(dt, null);
   }
-  state.lastPourAt = performance.now();
-  if (state.milkMl <= 0.01) {
-    if (!state.vr) setPouring(false);
-    say('奶缸已空');
-  }
-  return incoming > 0;
 }
 
 function updateReplay(dt) {
@@ -713,6 +589,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   const session = renderer.xr.getSession();
   state.vr = true;
   state.replay = null;
+  jet.reset();
   mouseDown = false;
   pendingAlignment = true;
   hudPanel.visible = true;
@@ -730,6 +607,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 });
 renderer.xr.addEventListener('sessionend', () => {
   state.vr = false;
+  jet.reset();
   xrSource = null;
   requestedSource = null;
   workstation.position.set(0, 0, 0);
@@ -764,17 +642,15 @@ function animate(now, frame) {
   const frameDt = Math.min(clock.getDelta(), 0.05);
   const replaying = !state.vr && updateReplay(frameDt);
   if (state.vr) {
-    updateXRPour(frame);
+    updateXRPour(frame, frameDt);
     setPouring(activeFlow > 0.05);
   } else {
     setPouring(replaying || mouseDown || pourButton.matches(':active'));
-    updateDesktopPour();
+    updateDesktopPour(frameDt);
   }
-  const enteringCup = frameDt > 0 && applyPour(frameDt, replaying);
-  if (!enteringCup && performance.now() - state.lastPourAt < 1800) {
-    fluid.step(frameDt, false, 0, 0, 0, 0);
-  }
-  updateStream();
+  if (frameDt > 0) advanceMilk(frameDt, replaying);
+  milkLip.visible = jug.visible && activeFlow > 0.18;
+  jet.draw(tipWorld, jetVelocity, jetSeconds > 0 ? activeFlow : 0);
   updateRing();
   if (now - lastUIAt > 110) {
     lastUIAt = now;
