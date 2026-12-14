@@ -2,12 +2,11 @@ import * as THREE from './vendor/three.module.js';
 import { CupSurface } from './cup-surface.js?v=0.4';
 import { MilkJet, PitcherSurface } from './pour-visuals.js';
 
-// All distances use WebXR meters. Cup and pitcher dimensions exclude their handles.
-const tableSize = { width: 1.20, depth: 0.60, height: 0.75, thickness: 0.028 };
-const cupRimHeight = 0.060;
-const cupOpeningRadius = 0.041;
-const cupFloor = 0.006;
-const cupBaseRadius = 0.028;
+import { TABLE as tableSize, CUP_BASE as cupBaseRadius, CUP_FLOOR as cupFloor,
+  CUP_OPENING as cupOpeningRadius, PARKED_PITCHER, SPOUT as spout, makeTable, makeCup, makePitcherBody,
+} from './workbench.js?v=0.5';
+import { PitcherCollision, firstSolidAlongJet } from './collision.js?v=0.5';
+
 const initialCoffeeMl = 65;
 const fullPitcherMl = 150;
 const initialMilkMl = 126;
@@ -58,24 +57,7 @@ const fillLight = new THREE.PointLight('#c6d0c0', 0.8, 2, 2);
 fillLight.position.set(0.5, 1.35, -0.6);
 scene.add(fillLight);
 
-const wood = new THREE.MeshStandardMaterial({ color: '#4b4032', roughness: 0.78 });
-const tableZ = -0.14;
-const table = new THREE.Mesh(
-  new THREE.BoxGeometry(tableSize.width, tableSize.thickness, tableSize.depth),
-  wood,
-);
-table.position.set(0, tableSize.height - tableSize.thickness / 2, tableZ);
-workstation.add(table);
-const legHeight = tableSize.height - tableSize.thickness;
-const legGeometry = new THREE.BoxGeometry(0.048, legHeight, 0.048);
-for (const x of [-0.54, 0.54]) {
-  for (const z of [-0.245, 0.245]) {
-    const leg = new THREE.Mesh(legGeometry, wood);
-    leg.position.set(x, legHeight / 2, tableZ + z);
-    workstation.add(leg);
-  }
-}
-
+workstation.add(makeTable());
 const floor = new THREE.Mesh(
   new THREE.PlaneGeometry(40, 40),
   new THREE.MeshStandardMaterial({ color: '#24241f', roughness: 0.93 }),
@@ -83,26 +65,8 @@ const floor = new THREE.Mesh(
 floor.rotation.x = -Math.PI / 2;
 scene.add(floor);
 
-const cup = new THREE.Group();
-cup.position.y = tableSize.height;
+const cup = makeCup();
 workstation.add(cup);
-const ceramic = new THREE.MeshPhysicalMaterial({
-  color: '#e8dfca', roughness: 0.26, clearcoat: 0.5, side: THREE.DoubleSide,
-});
-function lathe(points, material, segments = 64) {
-  const profile = points.map(([radius, height]) => new THREE.Vector2(radius, height));
-  return new THREE.Mesh(new THREE.LatheGeometry(profile, segments), material);
-}
-cup.add(lathe([
-  [0, 0.002], [0.030, 0.002], [0.033, 0.005], [0.036, 0.016],
-  [0.040, 0.031], [0.043, 0.047], [0.045, 0.0575], [0.044, cupRimHeight],
-  [0.042, cupRimHeight], [cupOpeningRadius, 0.058], [0.036, 0.038],
-  [cupBaseRadius, cupFloor], [0, cupFloor],
-], ceramic));
-const cupHandle = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0035, 10, 40), ceramic);
-cupHandle.position.set(0.049, 0.032, 0);
-cupHandle.scale.x = 0.84;
-cup.add(cupHandle);
 
 function cupRadiusAt(depth) {
   return THREE.MathUtils.lerp(cupBaseRadius, cupOpeningRadius, depth / (0.058 - cupFloor));
@@ -155,31 +119,8 @@ ring.rotation.x = Math.PI / 2;
 workstation.add(ring);
 
 const jug = new THREE.Group(); // Origin at the center of the milk pitcher's handle.
-const jugBody = new THREE.Group();
-jugBody.position.set(0, -0.035, -0.044);
+const jugBody = makePitcherBody();
 jug.add(jugBody);
-const steel = new THREE.MeshStandardMaterial({
-  color: '#abb3af', metalness: 0.65, roughness: 0.28, side: THREE.DoubleSide,
-});
-jugBody.add(lathe([
-  [0, 0], [0.025, 0], [0.028, 0.003], [0.030, 0.022], [0.0295, 0.063],
-  [0.028, 0.065], [0.027, 0.062], [0.0265, 0.022], [0.024, 0.003], [0, 0.003],
-], steel, 48));
-const jugHandle = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.0025, 8, 32), steel);
-jugHandle.rotation.y = Math.PI / 2;
-jugHandle.position.set(0, 0.035, 0.041);
-jugBody.add(jugHandle);
-
-// The lip is open on top. The jet starts at the center of the lip.
-const lip = new THREE.BufferGeometry();
-lip.setAttribute('position', new THREE.Float32BufferAttribute([
-  -0.009, 0.064, -0.028, 0, 0.059, -0.036, 0.009, 0.064, -0.028,
-  -0.004, 0.065, -0.039, 0, 0.064, -0.043, 0.004, 0.065, -0.039,
-], 3));
-lip.setIndex([0, 1, 3, 3, 1, 4, 1, 2, 5, 1, 5, 4]);
-lip.computeVertexNormals();
-jugBody.add(new THREE.Mesh(lip, steel));
-const spout = new THREE.Vector3(0, 0.065, -0.043);
 const spoutOffset = spout.clone().add(jugBody.position);
 const pitcherMilk = new PitcherSurface(jugBody);
 const feedGeometry = new THREE.BufferGeometry();
@@ -197,6 +138,17 @@ milkLip.visible = false;
 jugBody.add(milkLip);
 scene.add(jug);
 const jet = new MilkJet(scene);
+const pitcherCollision = new PitcherCollision();
+const desiredPosition = new THREE.Vector3();
+const desiredRotation = new THREE.Quaternion();
+const inverseTableRotation = new THREE.Quaternion();
+const localPose = new THREE.Vector3();
+const localRotation = new THREE.Quaternion();
+const parkedRotation = new THREE.Quaternion();
+const desktopAim = new THREE.Vector3();
+let desktopAimValid = true;
+const localJetOrigin = new THREE.Vector3();
+const localJetVelocity = new THREE.Vector3();
 
 const mugShadow = new THREE.Mesh(
   new THREE.CircleGeometry(0.052, 40),
@@ -261,7 +213,9 @@ function drawVRPanel() {
   }
   g.fillStyle = '#b3b4a7';
   g.font = '22px sans-serif';
-  const note = state.milkMl <= 0.01 ? '奶缸已空，重新打开网页可再练一杯' : xrSource ? '竖直握稳并按一下扳机，可重新校准' : '校准后，移动手柄和转动手腕来倒奶';
+  const note = pitcherCollision.blocked ? '奶缸碰到物体 · 试试抬高或沿边移动'
+    : state.milkMl <= 0.01 ? '奶缸已空，重新打开网页可再练一杯'
+    : xrSource ? '竖直握稳并按一下扳机，可重新校准' : '校准后，移动手柄和转动手腕来倒奶';
   g.fillText(note, 27, 211);
   hudTexture.needsUpdate = true;
 }
@@ -300,11 +254,11 @@ function updatePointer(event) {
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.ray.intersectPlane(pourPlane, aimPoint);
   if (hit) {
-    state.aim.copy(aimPoint);
-    workstation.worldToLocal(state.aim);
-    state.aim.y = surfaceY;
-    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
-  } else state.aimValid = false;
+    desktopAim.copy(aimPoint);
+    workstation.worldToLocal(desktopAim);
+    desktopAim.y = surfaceY;
+    desktopAimValid = Math.hypot(desktopAim.x, desktopAim.z) < surfaceRadius;
+  } else desktopAimValid = false;
 }
 
 canvas.addEventListener('pointermove', (event) => {
@@ -389,6 +343,56 @@ function jetPoint(t, target) {
   target.y -= 0.5 * gravity * t * t;
 }
 
+function placePitcher(onDesktop = false) {
+  inverseTableRotation.copy(workstation.quaternion).invert();
+  workstation.worldToLocal(localPose.copy(desiredPosition));
+  localRotation.copy(inverseTableRotation).multiply(desiredRotation);
+  if (onDesktop && pitcherCollision.intersects(localPose, localRotation)) {
+    // The desktop cursor can request an unreachable point inside the ceramic.
+    // Find the lowest clear pose directly above that point, in meters.
+    const minimum = localPose.y;
+    let low = minimum;
+    let high = minimum + 0.090;
+    localPose.y = high;
+    if (!pitcherCollision.intersects(localPose, localRotation)) {
+      for (let i = 0; i < 8; i++) {
+        localPose.y = (low + high) / 2;
+        if (pitcherCollision.intersects(localPose, localRotation)) low = localPose.y;
+        else high = localPose.y;
+      }
+      localPose.y = high + 0.00025;
+    } else {
+      localPose.y = minimum;
+    }
+  }
+  pitcherCollision.solve(localPose, localRotation, PARKED_PITCHER, parkedRotation);
+  workstation.localToWorld(jug.position.copy(pitcherCollision.position));
+  jug.quaternion.copy(workstation.quaternion).multiply(pitcherCollision.rotation);
+  tipWorld.copy(spoutOffset).applyQuaternion(jug.quaternion).add(jug.position);
+  activeHeight = Math.max(0, (tipWorld.y - surfaceY) * 100);
+}
+
+function tracePour() {
+  state.aimValid = false;
+  if (activeFlow <= 0.03) {
+    jetSeconds = 0;
+    return;
+  }
+  const surfaceTime = flightTime(surfaceY);
+  let canReachCoffee = false;
+  if (surfaceTime > 0) {
+    jetPoint(surfaceTime, state.aim);
+    workstation.worldToLocal(state.aim);
+    canReachCoffee = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
+  }
+  const stop = canReachCoffee ? surfaceTime : flightTime(0);
+  workstation.worldToLocal(localJetOrigin.copy(tipWorld));
+  localJetVelocity.copy(jetVelocity).applyQuaternion(inverseTableRotation);
+  const contact = firstSolidAlongJet(localJetOrigin, localJetVelocity, stop);
+  state.aimValid = canReachCoffee && contact === null;
+  jetSeconds = contact === null ? stop : Math.max(0.001, contact);
+}
+
 function alignWorkstation(frame, space) {
   const viewer = frame.getViewerPose(space);
   if (!viewer) return;
@@ -418,9 +422,9 @@ function updateXRPour(frame, dt) {
   if (!pose || pose.emulatedPosition) {
     jug.visible = !xrSource;
     if (!xrSource) {
-      jug.position.set(0.11, tableSize.height + 0.035, 0.01);
-      workstation.localToWorld(jug.position);
-      jug.quaternion.copy(workstation.quaternion);
+      workstation.localToWorld(desiredPosition.copy(PARKED_PITCHER));
+      desiredRotation.copy(workstation.quaternion);
+      placePitcher();
       pitcherMilk.update(dt, jug.quaternion, state.milkMl);
     }
     return;
@@ -433,11 +437,9 @@ function updateXRPour(frame, dt) {
     gripOffset.copy(gripRotation).invert().multiply(workstation.quaternion);
   }
   jug.visible = true;
-  jug.position.set(position.x, position.y, position.z);
-  jug.quaternion.copy(gripRotation).multiply(gripOffset);
-  tipWorld.copy(spoutOffset).applyQuaternion(jug.quaternion).add(jug.position);
-  activeHeight = Math.max(0, (tipWorld.y - surfaceY) * 100);
-
+  desiredPosition.set(position.x, position.y, position.z);
+  desiredRotation.copy(gripRotation).multiply(gripOffset);
+  placePitcher();
   forward.set(0, 0, -1).applyQuaternion(jug.quaternion);
   pitcherMilk.update(dt, jug.quaternion, state.milkMl);
   const pitch = Math.asin(THREE.MathUtils.clamp(-forward.y, -1, 1));
@@ -446,54 +448,37 @@ function updateXRPour(frame, dt) {
   if (state.milkMl <= 0.01 || tipWorld.y <= tableSize.height) return;
   activeFlow = 9 * tilt * THREE.MathUtils.smoothstep(head, -0.001, 0.023);
   jetVelocity.copy(forward).multiplyScalar(0.16 + 0.035 * activeFlow);
-  const cupRimY = tableSize.height + cupRimHeight;
-  const surfaceTime = flightTime(surfaceY);
-  if (surfaceTime > 0) {
-    jetPoint(surfaceTime, state.aim);
-    workstation.worldToLocal(state.aim);
-    state.aimValid = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
-    if (state.aimValid && tipWorld.y > cupRimY) {
-      jetPoint(flightTime(cupRimY), aimPoint);
-      workstation.worldToLocal(aimPoint);
-      state.aimValid = Math.hypot(aimPoint.x, aimPoint.z) < cupOpeningRadius;
-    }
-  }
-  if (state.aimValid) {
-    jetSeconds = surfaceTime;
-  } else {
-    const tableTime = flightTime(tableSize.height);
-    jetPoint(tableTime, aimPoint);
-    workstation.worldToLocal(aimPoint);
-    const aboveTable = Math.abs(aimPoint.x) <= tableSize.width / 2
-      && Math.abs(aimPoint.z - tableZ) <= tableSize.depth / 2;
-    jetSeconds = aboveTable ? tableTime : flightTime(0);
-  }
+  tracePour();
 }
 
+const desktopEuler = new THREE.Euler(0, Math.PI, 0, 'YXZ');
 function updateDesktopPour(dt) {
   jug.visible = true;
-  activeFlow = state.pouring && state.aimValid ? state.flow : 0;
-  activeHeight = state.height;
+  activeFlow = state.pouring && desktopAimValid ? state.flow : 0;
   const empty = 1 - state.milkMl / initialMilkMl;
-  const tilt = activeFlow > 0 ? 0.70 + empty * 0.52 : 0;
-  jug.rotation.set(-tilt, Math.PI, 0, 'YXZ');
-  pitcherMilk.update(dt, jug.quaternion, state.milkMl);
+  const closeToSurface = 1 - THREE.MathUtils.smoothstep(state.height, 0.5, 7);
+  const tilt = activeFlow > 0 ? Math.min(1.52, 0.70 + empty * 0.52 + 0.51 * closeToSurface) : 0;
+  desktopEuler.x = -tilt;
+  desiredRotation.setFromEuler(desktopEuler);
   const limit = 0.070;
   tipWorld.set(
-    THREE.MathUtils.clamp(state.aim.x, -limit, limit),
+    THREE.MathUtils.clamp(desktopAim.x, -limit, limit),
     surfaceY + state.height / 100,
-    THREE.MathUtils.clamp(state.aim.z, -limit, limit),
+    THREE.MathUtils.clamp(desktopAim.z, -limit, limit),
   );
   jetVelocity.set(0, -0.22 - activeFlow * 0.024, activeFlow > 0 ? 0.13 : 0);
-  jetSeconds = flightTime(surfaceY);
-  tipWorld.addScaledVector(aimPoint.set(jetVelocity.x, 0, jetVelocity.z), -jetSeconds);
-  jug.position.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(jug.quaternion));
+  const requestedFlight = flightTime(surfaceY);
+  tipWorld.addScaledVector(aimPoint.set(jetVelocity.x, 0, jetVelocity.z), -requestedFlight);
+  desiredPosition.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(desiredRotation));
+  placePitcher(true);
+  pitcherMilk.update(dt, jug.quaternion, state.milkMl);
+  tracePour();
 }
 
 function updateRing() {
-  ring.visible = state.aimValid && !state.vr && activeFlow <= 0.03;
-  ring.position.set(state.aim.x, surfaceY + 0.0005, state.aim.z);
-  ring.material.opacity = state.pouring ? 0.80 : 0.52;
+  ring.visible = desktopAimValid && !state.vr && activeFlow <= 0.03;
+  ring.position.set(desktopAim.x, surfaceY + 0.0005, desktopAim.z);
+  ring.material.opacity = 0.52;
 }
 
 function advanceMilk(dt, replaying) {
@@ -555,8 +540,8 @@ function updateReplay(dt) {
   if (!state.replay) return false;
   const current = state.replay.samples[state.replay.index];
   if (!current) { state.replay = null; say('回放完成'); return false; }
-  state.aim.set(current.x, surfaceY, current.z);
-  state.aimValid = true;
+  desktopAim.set(current.x, surfaceY, current.z);
+  desktopAimValid = true;
   state.flow = current.flow;
   state.height = current.height;
   flowSlider.value = String(state.flow); heightSlider.value = String(state.height);
@@ -591,6 +576,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   state.vr = true;
   state.replay = null;
   jet.reset();
+  pitcherCollision.reset();
   mouseDown = false;
   pendingAlignment = true;
   hudPanel.visible = true;
@@ -609,6 +595,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 renderer.xr.addEventListener('sessionend', () => {
   state.vr = false;
   jet.reset();
+  pitcherCollision.reset();
   xrSource = null;
   requestedSource = null;
   workstation.position.set(0, 0, 0);
@@ -616,8 +603,8 @@ renderer.xr.addEventListener('sessionend', () => {
   hudPanel.visible = false;
   positionDesktopCamera();
   resize();
-  state.aim.set(0, surfaceY, 0);
-  state.aimValid = true;
+  desktopAim.set(0, surfaceY, 0);
+  desktopAimValid = true;
   setPouring(false);
   document.querySelector('#vrLabel').textContent = '进入 VR';
   document.querySelector('#sceneHint').lastElementChild.textContent = '移动光标选择落点，按住鼠标开始注奶';
