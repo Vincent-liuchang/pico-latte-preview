@@ -8,6 +8,18 @@ import { TABLE as tableSize, CUP_BASE as cupBaseRadius, CUP_FLOOR as cupFloor,
 import { PitcherCollision, firstSolidAlongJet } from './collision.js?v=0.5';
 import { HandPour, isController } from './hand-pour.js?v=0.6';
 
+const vrButton = document.querySelector('#vrButton');
+const vrLabel = document.querySelector('#vrLabel');
+const secureXR = window.isSecureContext;
+const hostedVR = 'https://vincent-liuchang.github.io/pico-latte-preview/?v=0.6.1';
+if (!secureXR) {
+  vrLabel.textContent = '打开 HTTPS 版';
+  vrButton.setAttribute('aria-label', '打开支持沉浸式 VR 的 HTTPS 试玩页');
+  document.querySelector('#xrIntro').textContent =
+    '局域网 HTTP 页面可用于普通预览。要在头显里进入沉浸式 VR，请点「打开 HTTPS 版」。';
+  vrButton.addEventListener('click', () => window.location.assign(hostedVR));
+}
+
 const initialCoffeeMl = 65;
 const fullPitcherMl = 150;
 const initialMilkMl = 126;
@@ -683,7 +695,7 @@ renderer.xr.addEventListener('sessionend', () => {
   updateStatus();
 });
 
-document.querySelector('#vrButton').addEventListener('click', async () => {
+async function enterVR() {
   if (renderer.xr.isPresenting) { await renderer.xr.getSession()?.end(); return; }
   if (xrLaunching) return;
   if (!navigator.xr?.requestSession) { say('请在 Vision Pro 的 Safari 或 PICO 浏览器中打开此 HTTPS 页面'); return; }
@@ -707,7 +719,8 @@ document.querySelector('#vrButton').addEventListener('click', async () => {
   } finally {
     xrLaunching = false;
   }
-});
+}
+if (secureXR) vrButton.addEventListener('click', enterVR);
 
 let lastUIAt = 0;
 function animate(now, frame) {
@@ -734,9 +747,9 @@ function animate(now, frame) {
 }
 renderer.setAnimationLoop(animate);
 
-if (navigator.xr?.isSessionSupported) {
+if (secureXR && navigator.xr?.isSessionSupported) {
   navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
-    document.querySelector('#vrButton').setAttribute('aria-label', supported ? '进入沉浸式 VR' : 'WebXR 当前不可用');
-    if (!supported) document.querySelector('#vrButton').title = '请在 Vision Pro 的 Safari 或 PICO 浏览器中打开';
+    vrButton.setAttribute('aria-label', supported ? '进入沉浸式 VR' : 'WebXR 当前不可用');
+    if (!supported) vrButton.title = '请在 Vision Pro 的 Safari 或 PICO 浏览器中打开';
   }).catch(() => {});
 }
