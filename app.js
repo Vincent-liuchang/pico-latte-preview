@@ -6,6 +6,7 @@ import { TABLE as tableSize, CUP_BASE as cupBaseRadius, CUP_FLOOR as cupFloor,
   CUP_OPENING as cupOpeningRadius, PARKED_PITCHER, SPOUT as spout, makeTable, makeCup, makePitcherBody,
 } from './workbench.js?v=0.5';
 import { PitcherCollision, firstSolidAlongJet } from './collision.js?v=0.5';
+import { HandPour, isController } from './hand-pour.js?v=0.6';
 
 const initialCoffeeMl = 65;
 const fullPitcherMl = 150;
@@ -34,7 +35,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.14;
 renderer.xr.enabled = true;
-renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setReferenceSpaceType('local');
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#34322b');
@@ -139,6 +140,7 @@ jugBody.add(milkLip);
 scene.add(jug);
 const jet = new MilkJet(scene);
 const pitcherCollision = new PitcherCollision();
+const handPour = new HandPour(scene);
 const desiredPosition = new THREE.Vector3();
 const desiredRotation = new THREE.Quaternion();
 const inverseTableRotation = new THREE.Quaternion();
@@ -185,6 +187,11 @@ let jetSeconds = 0;
 let xrSource = null;
 let requestedSource = null;
 let pendingAlignment = false;
+let hasFloorReference = false;
+let xrLaunching = false;
+let hasController = false;
+let returnStage = 0;
+const returnTarget = new THREE.Vector3();
 let activeFlow = 0;
 let activeHeight = 0;
 let mouseDown = false;
@@ -204,18 +211,23 @@ function drawVRPanel() {
   g.fillText('拉花练习', 27, 49);
   g.fillStyle = '#eee8da';
   g.font = '27px sans-serif';
-  if (!xrSource) {
+  const usingHands = Boolean(handPour.source || !hasController);
+  if (handPour.source || xrSource) {
+    g.fillText(usingHands ? '保持捏合，转动手腕倒奶' : '前倾出奶，扶正停流', 27, 105);
+    g.fillText(`高度 ${activeHeight.toFixed(1)} cm    流量 ${activeFlow.toFixed(1)} ml/s`, 27, 149);
+  } else if (usingHands) {
+    g.fillText('看向奶缸，拇指与食指捏合拿起', 27, 105);
+    g.fillText('移动手掌，向前倾腕倒奶', 27, 149);
+  } else {
     g.fillText('握住手柄，像端着直立的奶缸', 27, 105);
     g.fillText('按一下扳机校准握姿', 27, 149);
-  } else {
-    g.fillText('前倾出奶，扶正停流', 27, 105);
-    g.fillText(`高度 ${activeHeight.toFixed(1)} cm    流量 ${activeFlow.toFixed(1)} ml/s`, 27, 149);
   }
   g.fillStyle = '#b3b4a7';
   g.font = '22px sans-serif';
   const note = pitcherCollision.blocked ? '奶缸碰到物体 · 试试抬高或沿边移动'
     : state.milkMl <= 0.01 ? '奶缸已空，重新打开网页可再练一杯'
-    : xrSource ? '竖直握稳并按一下扳机，可重新校准' : '校准后，移动手柄和转动手腕来倒奶';
+    : usingHands ? '扶正停流 · 松开手指放回奶缸'
+    : '竖直握稳并按一下扳机，可重新校准';
   g.fillText(note, 27, 211);
   hudTexture.needsUpdate = true;
 }
@@ -229,7 +241,7 @@ function say(message) {
 }
 
 function updateStatus() {
-  document.querySelector('#statusText').textContent = state.vr ? 'PICO VR 已连接' : state.pouring ? '正在注奶' : '模拟就绪';
+  document.querySelector('#statusText').textContent = state.vr ? 'VR 已连接' : state.pouring ? '正在注奶' : '模拟就绪';
   document.querySelector('#pourLabel').textContent = state.pouring ? '正在注奶' : '按住注奶';
   document.querySelector('#pourButton').classList.toggle('active', state.pouring);
   document.querySelector('#milkAmount').firstChild.textContent = `${Math.max(0, state.milkMl).toFixed(0)} `;
@@ -369,7 +381,7 @@ function placePitcher(onDesktop = false) {
   workstation.localToWorld(jug.position.copy(pitcherCollision.position));
   jug.quaternion.copy(workstation.quaternion).multiply(pitcherCollision.rotation);
   tipWorld.copy(spoutOffset).applyQuaternion(jug.quaternion).add(jug.position);
-  activeHeight = Math.max(0, (tipWorld.y - surfaceY) * 100);
+  activeHeight = Math.max(0, (tipWorld.y - surfaceY - workstation.position.y) * 100);
 }
 
 function tracePour() {
@@ -378,14 +390,14 @@ function tracePour() {
     jetSeconds = 0;
     return;
   }
-  const surfaceTime = flightTime(surfaceY);
+  const surfaceTime = flightTime(surfaceY + workstation.position.y);
   let canReachCoffee = false;
   if (surfaceTime > 0) {
     jetPoint(surfaceTime, state.aim);
     workstation.worldToLocal(state.aim);
     canReachCoffee = Math.hypot(state.aim.x, state.aim.z) < surfaceRadius;
   }
-  const stop = canReachCoffee ? surfaceTime : flightTime(0);
+  const stop = canReachCoffee ? surfaceTime : flightTime(workstation.position.y);
   workstation.worldToLocal(localJetOrigin.copy(tipWorld));
   localJetVelocity.copy(jetVelocity).applyQuaternion(inverseTableRotation);
   const contact = firstSolidAlongJet(localJetOrigin, localJetVelocity, stop);
@@ -403,8 +415,38 @@ function alignWorkstation(frame, space) {
   if (forward.lengthSq() < 0.01) return;
   forward.normalize();
   workstation.rotation.y = Math.atan2(-forward.x, -forward.z);
-  workstation.position.set(position.x + forward.x * 0.56, 0, position.z + forward.z * 0.56);
+  // Match a seated tabletop when the browser can only provide a viewer-level origin.
+  const floorY = hasFloorReference ? 0 : position.y - 1.22;
+  workstation.position.set(position.x + forward.x * 0.56, floorY, position.z + forward.z * 0.56);
+  floor.position.y = floorY;
   pendingAlignment = false;
+}
+
+function parkPitcher(dt) {
+  jug.visible = true;
+  returnTarget.copy(PARKED_PITCHER);
+  const current = pitcherCollision.position;
+  const clearHeight = tableSize.height + 0.152;
+  // Lift before moving between the cup and the parked pose.
+  if (returnStage === 1) {
+    returnTarget.set(current.x, Math.max(current.y, clearHeight), current.z);
+    if (current.y >= clearHeight - 0.004) returnStage = 2;
+  } else if (returnStage === 2) {
+    returnTarget.y = Math.max(current.y, clearHeight);
+    if (Math.hypot(current.x - PARKED_PITCHER.x, current.z - PARKED_PITCHER.z) < 0.004) returnStage = 3;
+  } else if (returnStage === 3 && current.distanceToSquared(PARKED_PITCHER) < 0.000025) {
+    returnStage = 0;
+  }
+  if (pitcherCollision.initialized) {
+    const distance = returnTarget.distanceTo(current);
+    if (distance > 0.8 * dt && distance > 0) {
+      returnTarget.lerp(current, 1 - 0.8 * dt / distance);
+    }
+  }
+  workstation.localToWorld(desiredPosition.copy(returnTarget));
+  desiredRotation.copy(workstation.quaternion);
+  placePitcher();
+  pitcherMilk.update(dt, jug.quaternion, state.milkMl);
 }
 
 function updateXRPour(frame, dt) {
@@ -413,39 +455,42 @@ function updateXRPour(frame, dt) {
   activeFlow = 0;
   activeHeight = 0;
   state.aimValid = false;
-  if (!frame || !space || session.visibilityState !== 'visible') return;
+  if (!frame || !space || session.visibilityState !== 'visible') {
+    handPour.hideHands();
+    return;
+  }
   if (pendingAlignment) alignWorkstation(frame, space);
   if (pendingAlignment) return;
 
-  const source = requestedSource || xrSource;
-  const pose = source?.gripSpace && frame.getPose(source.gripSpace, space);
-  if (!pose || pose.emulatedPosition) {
-    jug.visible = !xrSource;
-    if (!xrSource) {
-      workstation.localToWorld(desiredPosition.copy(PARKED_PITCHER));
-      desiredRotation.copy(workstation.quaternion);
-      placePitcher();
-      pitcherMilk.update(dt, jug.quaternion, state.milkMl);
+  hasController = Array.from(session.inputSources).some(isController);
+  handPour.updateHands(frame, space, session.inputSources);
+  if (handPour.source) {
+    if (!handPour.updateGrab(frame, space, jug, desiredPosition, desiredRotation)) return;
+  } else {
+    const source = requestedSource || xrSource;
+    const pose = source?.gripSpace && frame.getPose(source.gripSpace, space);
+    if (!pose || pose.emulatedPosition) {
+      if (!xrSource) parkPitcher(dt);
+      return;
     }
-    return;
-  }
-  const { position, orientation } = pose.transform;
-  gripRotation.set(orientation.x, orientation.y, orientation.z, orientation.w);
-  if (requestedSource) {
-    xrSource = requestedSource;
-    requestedSource = null;
-    gripOffset.copy(gripRotation).invert().multiply(workstation.quaternion);
+    const { position, orientation } = pose.transform;
+    gripRotation.set(orientation.x, orientation.y, orientation.z, orientation.w);
+    if (requestedSource) {
+      xrSource = requestedSource;
+      requestedSource = null;
+      gripOffset.copy(gripRotation).invert().multiply(workstation.quaternion);
+    }
+    desiredPosition.set(position.x, position.y, position.z);
+    desiredRotation.copy(gripRotation).multiply(gripOffset);
   }
   jug.visible = true;
-  desiredPosition.set(position.x, position.y, position.z);
-  desiredRotation.copy(gripRotation).multiply(gripOffset);
   placePitcher();
   forward.set(0, 0, -1).applyQuaternion(jug.quaternion);
   pitcherMilk.update(dt, jug.quaternion, state.milkMl);
   const pitch = Math.asin(THREE.MathUtils.clamp(-forward.y, -1, 1));
   const tilt = THREE.MathUtils.smoothstep(pitch, 0.07, 0.43);
   const head = pitcherMilk.headAt(spout);
-  if (state.milkMl <= 0.01 || tipWorld.y <= tableSize.height) return;
+  if (state.milkMl <= 0.01 || tipWorld.y <= tableSize.height + workstation.position.y) return;
   activeFlow = 9 * tilt * THREE.MathUtils.smoothstep(head, -0.001, 0.023);
   jetVelocity.copy(forward).multiplyScalar(0.16 + 0.035 * activeFlow);
   tracePour();
@@ -577,29 +622,56 @@ renderer.xr.addEventListener('sessionstart', () => {
   state.replay = null;
   jet.reset();
   pitcherCollision.reset();
+  handPour.reset();
+  returnStage = 0;
+  hasController = false;
   mouseDown = false;
   pendingAlignment = true;
   hudPanel.visible = true;
-  session.addEventListener('select', ({ inputSource }) => {
-    if (inputSource.gripSpace) requestedSource = inputSource;
+  const releasePinch = inputSource => {
+    if (handPour.source !== inputSource) return;
+    handPour.release(inputSource);
+    returnStage = 1;
+  };
+  session.addEventListener('selectstart', event => {
+    if (pendingAlignment) return;
+    if (handPour.grab(event, renderer.xr.getReferenceSpace(), jug)) {
+      requestedSource = xrSource = null;
+      returnStage = 0;
+    }
   });
+  session.addEventListener('select', ({ inputSource }) => {
+    if (isController(inputSource) && !handPour.source) requestedSource = inputSource;
+  });
+  session.addEventListener('selectend', ({ inputSource }) => releasePinch(inputSource));
   session.addEventListener('inputsourceschange', ({ removed }) => {
-    if (removed.includes(xrSource)) xrSource = null;
+    for (const inputSource of removed) releasePinch(inputSource);
+    if (removed.includes(xrSource)) {
+      xrSource = null;
+      returnStage = 1;
+    }
     if (removed.includes(requestedSource)) requestedSource = null;
+  });
+  session.addEventListener('visibilitychange', () => {
+    if (session.visibilityState !== 'visible' && handPour.source) releasePinch(handPour.source);
   });
   drawVRPanel();
   document.querySelector('#vrLabel').textContent = '退出 VR';
-  document.querySelector('#sceneHint').lastElementChild.textContent = '握住手柄，像端着直立的奶缸，按一下扳机校准';
+  document.querySelector('#sceneHint').lastElementChild.textContent = 'Vision Pro：看向奶缸并捏合 · PICO：按扳机校准';
   updateStatus();
 });
 renderer.xr.addEventListener('sessionend', () => {
   state.vr = false;
   jet.reset();
   pitcherCollision.reset();
+  handPour.reset();
+  returnStage = 0;
+  hasFloorReference = false;
   xrSource = null;
   requestedSource = null;
   workstation.position.set(0, 0, 0);
   workstation.rotation.y = 0;
+  floor.position.y = 0;
   hudPanel.visible = false;
   positionDesktopCamera();
   resize();
@@ -613,15 +685,27 @@ renderer.xr.addEventListener('sessionend', () => {
 
 document.querySelector('#vrButton').addEventListener('click', async () => {
   if (renderer.xr.isPresenting) { await renderer.xr.getSession()?.end(); return; }
-  if (!navigator.xr?.isSessionSupported) { say('当前浏览器没有提供 WebXR，请用 PICO 浏览器打开 HTTPS 网页'); return; }
+  if (xrLaunching) return;
+  if (!navigator.xr?.requestSession) { say('请在 Vision Pro 的 Safari 或 PICO 浏览器中打开此 HTTPS 页面'); return; }
+  let session;
+  xrLaunching = true;
   try {
-    const supported = await navigator.xr.isSessionSupported('immersive-vr');
-    if (!supported) { say('未检测到沉浸式 VR 支持，请在 PICO 浏览器和头显模式中打开'); return; }
-    const session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
+    session = await navigator.xr.requestSession('immersive-vr', {
+      optionalFeatures: ['local-floor', 'hand-tracking'],
+    });
+    hasFloorReference = Boolean(await session.requestReferenceSpace('local-floor').catch(() => null));
+    renderer.xr.setReferenceSpaceType(hasFloorReference ? 'local-floor' : 'local');
     await renderer.xr.setSession(session);
   } catch (error) {
-    const name = error instanceof Error ? error.name : 'XR error';
-    say(name === 'NotAllowedError' ? 'WebXR 请求未获准，请在头显中允许进入 VR' : '无法启动 WebXR，请确认网页通过 HTTPS 打开');
+    await session?.end().catch(() => {});
+    const name = error instanceof Error ? error.name : '';
+    const message = name === 'NotAllowedError' || name === 'SecurityError'
+      ? '浏览器未允许沉浸式 VR，请在头显中授权后重试'
+      : name === 'NotSupportedError' ? '此浏览器无法启动 WebXR 沉浸式 VR'
+        : '沉浸式 VR 初始化失败，请刷新后重试';
+    say(message);
+  } finally {
+    xrLaunching = false;
   }
 });
 
@@ -652,7 +736,7 @@ renderer.setAnimationLoop(animate);
 
 if (navigator.xr?.isSessionSupported) {
   navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
-    document.querySelector('#vrButton').setAttribute('aria-label', supported ? '进入 PICO VR' : 'WebXR 当前不可用');
-    if (!supported) document.querySelector('#vrButton').title = '请在支持 WebXR 的 PICO 浏览器中通过 HTTPS 打开';
+    document.querySelector('#vrButton').setAttribute('aria-label', supported ? '进入沉浸式 VR' : 'WebXR 当前不可用');
+    if (!supported) document.querySelector('#vrButton').title = '请在 Vision Pro 的 Safari 或 PICO 浏览器中打开';
   }).catch(() => {});
 }
