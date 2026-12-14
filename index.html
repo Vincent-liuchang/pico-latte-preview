@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#161614">
+  <meta name="description" content="PourLatte VR：在沉浸式咖啡工作台上练习自由倒奶与拉花。">
+  <title>PourLatte — Immersive Latte Studio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="app-shell">
+    <section class="stage" aria-label="3D 咖啡工作台">
+      <div class="stage-wash"></div>
+      <div class="stage-top">
+        <a class="brand" href="#" aria-label="PourLatte 首页">
+          <span class="brand-mark"><span></span><span></span><span></span></span>
+          <span class="brand-name">pourlatte<span class="brand-dot">.</span></span>
+        </a>
+        <div class="scene-label"><span class="live-dot"></span><span>IMMERSIVE STUDIO</span><i></i><span>01 / FREE POUR</span></div>
+        <button id="vrButton" class="vr-button" type="button"><span class="vr-glyph">◉</span><span id="vrLabel">进入 VR</span><span class="vr-arrow">↗</span></button>
+      </div>
+
+      <div class="canvas-frame">
+        <canvas id="scene" aria-label="交互式 3D 拉花场景"></canvas>
+        <div class="canvas-grain"></div>
+      </div>
+
+      <div class="stage-caption">
+        <div class="caption-index">01 <span>/</span> 03</div>
+        <div class="caption-copy"><strong>自由倒奶</strong><span>FREE POUR PRACTICE</span></div>
+        <div class="caption-note"><span class="note-line"></span><span>杯面流体 · 实时响应</span></div>
+      </div>
+
+      <div class="scene-hint" id="sceneHint"><span class="hint-icon">✳</span><span>移动光标选择落点，按住鼠标开始注奶</span></div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </section>
+
+    <aside class="panel">
+      <header class="panel-header">
+        <div class="eyebrow"><span>POURLATTE / LAB</span><span class="version">PREVIEW 0.1</span></div>
+        <h1>一杯咖啡，<em>一笔艺术。</em></h1>
+        <p class="intro">在空间里练习拉花。奶缸的高度、流量与落点，都会改变杯面上的图案。</p>
+      </header>
+
+      <section class="recipe-card">
+        <div class="card-topline"><span class="overline">当前配方</span><span class="recipe-tag"><i></i> HOUSE BLEND</span></div>
+        <div class="recipe-row"><div class="bean-icon">✳</div><div><strong>浓缩 · 全脂奶</strong><span>DOUBLE ESPRESSO / MICROFOAM</span></div><button class="more-button" type="button" aria-label="更多配方">···</button></div>
+        <div class="recipe-meter"><span style="width: 42%"></span></div>
+        <div class="meter-labels"><span>奶缸余量</span><span id="milkAmount">126 <small>ml</small></span></div>
+      </section>
+
+      <section class="controls">
+        <div class="section-heading"><div><span class="step-number">01</span><h2>倒奶参数</h2></div><button id="resetButton" class="text-button" type="button"><span>↻</span> 重置杯面</button></div>
+
+        <div class="control-block">
+          <div class="control-label"><label for="flowSlider">注入流量</label><span class="control-value"><b id="flowValue">4.8</b> <small>ml/s</small></span></div>
+          <input id="flowSlider" class="range range-flow" type="range" min="0.8" max="9" step="0.1" value="4.8" aria-label="注入流量">
+          <div class="range-hints"><span>细流</span><span>丰厚</span></div>
+        </div>
+
+        <div class="control-block">
+          <div class="control-label"><label for="heightSlider">奶嘴高度</label><span class="control-value"><b id="heightValue">3.2</b> <small>cm</small></span></div>
+          <input id="heightSlider" class="range range-height" type="range" min="1" max="16" step="0.1" value="3.2" aria-label="奶嘴高度">
+          <div class="range-hints"><span>贴近液面</span><span>高位注入</span></div>
+        </div>
+
+        <div class="control-block landing-block">
+          <div class="control-label"><span>落点控制</span><span class="soft-value">空间定位</span></div>
+          <div class="landing-guide"><div class="target-ring"><span></span></div><div class="landing-copy"><strong>移动奶缸，对准杯面</strong><span>低位铺白 · 高位融合</span></div><span class="landing-arrow">↗</span></div>
+        </div>
+      </section>
+
+      <section class="practice-card">
+        <div class="practice-head"><div><span class="overline">本次练习</span><strong>自由创作</strong></div><div class="practice-time"><span class="record-dot"></span><span id="timer">00:00</span></div></div>
+        <div class="practice-actions"><button id="replayButton" type="button" class="secondary-button"><span>▷</span> 回放</button><button id="clearButton" type="button" class="secondary-button"><span>⌫</span> 清杯</button><button id="pourButton" type="button" class="pour-button"><span class="pour-symbol">◌</span> <span id="pourLabel">按住注奶</span></button></div>
+      </section>
+
+      <div class="panel-footer"><span><i class="status-dot"></i><span id="statusText">模拟就绪</span></span><span>WEBGL · SURFACE MODEL</span></div>
+    </aside>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
