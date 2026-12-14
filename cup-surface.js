@@ -30,6 +30,7 @@ export class CupSurface {
     this.velocityX = [buffer(), buffer()];
     this.velocityZ = [buffer(), buffer()];
     this.foam = [buffer(), buffer()];
+    this.thread = [buffer(), buffer()];
     this.mix = [buffer(), buffer()];
     this.crema = [buffer(), buffer()];
     this.bulge = [buffer(), buffer()];
@@ -37,6 +38,9 @@ export class CupSurface {
     this.limitedFoam = buffer();
     this.foamMin = buffer();
     this.foamMax = buffer();
+    this.correctedCrema = buffer();
+    this.cremaLower = buffer();
+    this.cremaUpper = buffer();
     this.mask = new Uint8Array(CELLS);
     this.indices = [];
     this.grain = new Float32Array(canvas.width * canvas.height);
@@ -63,7 +67,7 @@ export class CupSurface {
   }
 
   reset() {
-    for (const pair of [this.velocityX, this.velocityZ, this.foam, this.mix, this.bulge]) {
+    for (const pair of [this.velocityX, this.velocityZ, this.foam, this.thread, this.mix, this.bulge]) {
       pair[0].fill(0);
       pair[1].fill(0);
     }
@@ -73,65 +77,114 @@ export class CupSurface {
     this.timeUntilDraw = 0;
     this.accumulator = 0;
     this.lastImpact = null;
-    this.kickX = 0.55;
-    this.kickZ = 0;
+    this.travelX = 0;
+    this.travelZ = 0;
+    this.dryTime = 0;
+    this.cutCarry = 0;
+    this.filteredRate = 0;
     this.render();
   }
 
-  inject(dt, { x, z, rate, height, speed, streamX, streamZ }) {
+  inject(dt, { x, z, rate: deliveredRate, height, speed, streamX, streamZ }) {
     const gx = CENTER + x * WALL;
     const gz = CENTER + z * WALL;
     const old = this.lastImpact;
     this.lastImpact = { x, z };
-    const strokeX = old ? (x - old.x) / dt : 0;
-    const strokeZ = old ? (z - old.z) / dt : 0;
+    const interval = dt + this.dryTime;
+    this.dryTime = 0;
+    const strokeX = old ? clamp((x - old.x) / interval, -8, 8) : 0;
+    const strokeZ = old ? clamp((z - old.z) / interval, -8, 8) : 0;
     const travel = Math.hypot(strokeX, strokeZ);
-    const biasX = streamX * 2 + clamp(strokeX, -3, 3) * 0.3;
-    const biasZ = streamZ * 2 + clamp(strokeZ, -3, 3) * 0.3;
-    this.kickX = blend(this.kickX, biasX, 0.19);
-    this.kickZ = blend(this.kickZ, biasZ, 0.19);
-    const dirX = this.kickX;
-    const dirZ = this.kickZ;
-    const amount = rate * dt;
+    // Preserve the deposited volume without sizing the jet from any one frame.
+    this.filteredRate = blend(this.filteredRate || deliveredRate, deliveredRate, 1 - Math.exp(-19 * interval));
+    const rate = clamp(this.filteredRate, 0, 9.5);
+    const follow = 1 - Math.exp(-4.8 * dt);
+    this.travelX = blend(this.travelX, strokeX, follow);
+    this.travelZ = blend(this.travelZ, strokeZ, follow);
+    const flowX = streamX * 3.3 - this.travelX * 0.9;
+    const flowZ = streamZ * 3.3 - this.travelZ * 0.9;
+    const directionStrength = Math.hypot(flowX, flowZ);
+    const dirX = directionStrength > 0.03 ? flowX / directionStrength : 0;
+    const dirZ = directionStrength > 0.03 ? flowZ / directionStrength : -1;
+    const strokeDirX = travel > 0.03 ? strokeX / travel : 0;
+    const strokeDirZ = travel > 0.03 ? strokeZ / travel : 1;
+    const strokeCells = Math.min(5, travel * interval * WALL);
+    const amount = deliveredRate * dt;
 
-    // A fast impact entrains the white foam. A near-surface pour fans it out.
-    const lift = ramp(height, 0.6, 4.6 + rate * 0.12);
-    const plunge = clamp(lift * 0.89 + ramp(speed, 0.65, 1.6) * 0.11, 0, 1);
-    const surfaceShare = (1 - plunge) ** 2.4;
-    const finish = ramp(travel, 0.7, 2.7) * (1 - ramp(height, 8.0, 11))
-      * ramp(height, 2.8, 4.2) * 0.075;
-    const whiten = surfaceShare + finish;
-    const whiteRadius = blend(1.25, 2.35 + rate * 0.085, surfaceShare);
-    const mixRadius = 4.0 + plunge * 3.2 + rate * 0.13;
-    const jetStrength = 0.22 + rate * 0.23;
-    this.bulkMilk = Math.min(135, this.bulkMilk + amount * (0.30 + 0.70 * plunge));
+    // The narrow jet can enter the coffee; only the surviving surface fraction
+    // displaces the crema as a sheet. A narrow moving jet also pulls a seam.
+    const plunge = ramp(height, 0.55, 4.7 + rate * 0.14) * 0.90
+      + ramp(speed, 0.58, 1.45) * 0.10;
+    const surfaceShare = (1 - plunge) ** 2.6;
+    const cutIntent = ramp(travel, 0.48, 1.4) * ramp(height, 2.2, 4.5)
+      * (1 - ramp(height, 7.2, 11.5));
+    const foam = this.foam[0];
+    const nearFoam = cutIntent > 0 ? Math.max(
+      sample(foam, clamp(gx, 1, LAST - 1), clamp(gz, 1, LAST - 1)),
+      sample(foam, clamp(gx + 1.7 * strokeDirZ, 1, LAST - 1), clamp(gz - 1.7 * strokeDirX, 1, LAST - 1)),
+      sample(foam, clamp(gx - 1.7 * strokeDirZ, 1, LAST - 1), clamp(gz + 1.7 * strokeDirX, 1, LAST - 1)),
+    ) : 0;
+    // A short tail survives as the narrow stream exits the existing foam.
+    this.cutCarry = Math.max(this.cutCarry * Math.exp(-3.5 * interval), ramp(nearFoam, 0.020, 0.23));
+    const drawCut = cutIntent * (0.18 + 0.82 * this.cutCarry);
+    const whiteRadius = 1.34 + surfaceShare * (0.26 + rate * 0.095);
+    const mixRadius = 3.7 + plunge * 2.7 + rate * 0.105;
+    const fan = ramp(directionStrength, 0.06, 0.52) * surfaceShare;
+    const jetStrength = 0.12 + rate * 0.19;
+    this.bulkMilk = Math.min(135, this.bulkMilk + amount * (0.28 + 0.72 * plunge));
     const u = this.velocityX[0];
     const v = this.velocityZ[0];
-    const foam = this.foam[0];
     const crema = this.crema[0];
     const mix = this.mix[0];
     const bulge = this.bulge[0];
+    const thread = this.thread[0];
 
-    for (let row = Math.max(1, Math.floor(gz - 19)); row <= Math.min(LAST - 1, gz + 19); row++) {
-      for (let col = Math.max(1, Math.floor(gx - 19)); col <= Math.min(LAST - 1, gx + 19); col++) {
+    for (let row = Math.max(1, Math.floor(gz - 22)); row <= Math.min(LAST - 1, gz + 22); row++) {
+      for (let col = Math.max(1, Math.floor(gx - 22)); col <= Math.min(LAST - 1, gx + 22); col++) {
         const i = row * SIZE + col;
         if (!this.mask[i]) continue;
         const dx = col - gx;
         const dz = row - gz;
         const distance = dx * dx + dz * dz;
-        const contact = Math.exp(-distance / (whiteRadius ** 2));
+        const cutAlong = dx * strokeDirX + dz * strokeDirZ;
+        const cutAcross = -dx * strokeDirZ + dz * strokeDirX;
+        const endDistance = cutAlong - clamp(cutAlong, -strokeCells, 0);
+        const sweepDistance = travel > 0.03 ? endDistance ** 2 + cutAcross ** 2 : distance;
+        const contact = Math.exp(-sweepDistance / (whiteRadius ** 2))
+          * whiteRadius / (whiteRadius + 0.56 * strokeCells);
         const mixing = Math.exp(-distance / (mixRadius ** 2));
-        const force = Math.exp(-distance / (130 + 90 * plunge));
-        const side = clamp((dx * dirZ - dz * dirX) * 0.12, -1, 1);
-        const curl = 0.26 * side + 0.064 * Math.sin(gx * 0.26 + gz * 0.16);
-        const spread = 0.72 + 0.60 * surfaceShare;
-        u[i] += jetStrength * dt * force * ((dx * spread + dz * curl) * 0.16 + dirX * 1.15);
-        v[i] += jetStrength * dt * force * ((dz * spread - dx * curl) * 0.16 + dirZ * 1.15);
-        mix[i] += (1 - mix[i]) * amount * mixing * (0.12 + plunge * 0.26);
-        crema[i] *= Math.exp(-amount * mixing * (0.055 + 0.22 * plunge));
-        const scouring = plunge * (2.2 + 4.1 * ramp(travel, 0.3, 2.4)) * Math.exp(-distance / 6.8);
-        foam[i] = clamp(foam[i] + amount * (whiten * contact * 0.98 - foam[i] * scouring), 0, 1.6);
-        bulge[i] = clamp(bulge[i] + amount * (0.8 * contact - 0.16 * mixing), -0.6, 0.9);
+        const outward = Math.exp(-distance / (50 + rate * 4.5));
+        const along = dx * dirX + dz * dirZ;
+        const across = -dx * dirZ + dz * dirX;
+
+        // Paired recirculating lobes carry the earlier foam around the jet.
+        // The radial core handles stationary pours; the fan is driven by motion.
+        const alongFromPair = along - 4.0;
+        const left = across + 5.3;
+        const right = across - 5.3;
+        const lobeL = Math.exp(-(alongFromPair ** 2 + left ** 2) / 106);
+        const lobeR = Math.exp(-(alongFromPair ** 2 + right ** 2) / 106);
+        const fanAlong = (left * lobeL - right * lobeR) * 0.18;
+        const fanCross = alongFromPair * (lobeR - lobeL) * 0.18;
+        const swept = (surfaceShare * 0.95 + 0.58) * outward;
+        const crossX = -dirZ;
+        const crossZ = dirX;
+        const impulse = jetStrength * dt;
+        u[i] += impulse * (dx * swept * 0.17 + fan * (dirX * fanAlong + crossX * fanCross) * 2.7);
+        v[i] += impulse * (dz * swept * 0.17 + fan * (dirZ * fanAlong + crossZ * fanCross) * 2.7);
+
+        const seam = Math.exp(-(endDistance ** 2 + cutAcross ** 2) / 1.15);
+        const wake = Math.exp(-(endDistance ** 2 / 25 + cutAcross ** 2 / 20));
+        const pull = drawCut * jetStrength * dt * wake;
+        u[i] += pull * (strokeDirX * 1.0 + strokeDirZ * cutAcross * 0.32);
+        v[i] += pull * (strokeDirZ * 1.0 - strokeDirX * cutAcross * 0.32);
+
+        mix[i] += (1 - mix[i]) * amount * mixing * (0.15 + plunge * 0.23);
+        crema[i] *= Math.exp(-amount * (mixing * (0.055 + 0.16 * plunge) + seam * drawCut * 0.24));
+        const scouring = (0.58 * plunge + 2.8 * drawCut) * Math.exp(-distance / 5.1);
+        foam[i] = clamp(foam[i] + amount * (surfaceShare * contact * 0.95 - foam[i] * scouring), 0, 1.25);
+        thread[i] = clamp(thread[i] + amount * drawCut * seam * 2.4, 0, 1.10);
+        bulge[i] = clamp(bulge[i] + amount * (0.70 * contact - 0.13 * mixing), -0.6, 0.9);
       }
     }
   }
@@ -141,12 +194,14 @@ export class CupSurface {
     const [v, nextV] = this.velocityZ;
     const [foam, nextFoam] = this.foam;
     const [mix, nextMix] = this.mix;
+    const [thread, nextThread] = this.thread;
     const [crema, nextCrema] = this.crema;
     const [wave, nextWave] = this.bulge;
-    const friction = Math.exp(-2.5 * dt);
+    const friction = Math.exp(-3.2 * dt);
     const waveFade = Math.exp(-7.1 * dt);
     const mixFade = Math.exp(-0.35 * dt);
-    const foamFade = Math.exp(-0.025 * dt);
+    const foamFade = Math.exp(-0.014 * dt);
+    const threadFade = Math.exp(-0.048 * dt);
     for (const i of this.indices) {
       const col = i % SIZE;
       const row = (i / SIZE) | 0;
@@ -170,6 +225,11 @@ export class CupSurface {
       nextU[i] = clamp(sample(u, x, z) * friction, -2.6, 2.6);
       nextV[i] = clamp(sample(v, x, z) * friction, -2.6, 2.6);
       nextCrema[i] = sample(crema, x, z);
+      // Light entrainment: the thread moves with the wake, without diffusing
+      // at the same rate as the looser surface foam.
+      const threadX = clamp(col + (x - col) * 0.36, 1, LAST - 1);
+      const threadZ = clamp(row + (z - row) * 0.36, 1, LAST - 1);
+      nextThread[i] = threadFade * sample(thread, threadX, threadZ);
       nextMix[i] = sample(mix, x, z) * mixFade;
       nextWave[i] = waveFade * (sample(wave, x, z) * 0.80
         + (wave[i - 1] + wave[i + 1] + wave[i - SIZE] + wave[i + SIZE]) * 0.05);
@@ -181,6 +241,8 @@ export class CupSurface {
       const d = foam[grid + SIZE + 1];
       this.foamMin[i] = Math.min(a, b, c, d);
       this.foamMax[i] = Math.max(a, b, c, d);
+      this.cremaLower[i] = Math.min(crema[grid], crema[grid + 1], crema[grid + SIZE], crema[grid + SIZE + 1]);
+      this.cremaUpper[i] = Math.max(crema[grid], crema[grid + 1], crema[grid + SIZE], crema[grid + SIZE + 1]);
       nextFoam[i] = sample(foam, x, z);
     }
     for (const i of this.indices) {
@@ -190,11 +252,15 @@ export class CupSurface {
       const z = clamp(row + nextV[i] * dt * WALL, 1, LAST - 1);
       const inCup = this.mask[Math.round(z) * SIZE + Math.round(x)];
       const reverse = inCup ? sample(nextFoam, x, z) : nextFoam[i];
+      const cremaBack = inCup ? sample(nextCrema, x, z) : nextCrema[i];
+      this.correctedCrema[i] = clamp(nextCrema[i] + 0.31 * (crema[i] - cremaBack),
+        this.cremaLower[i], this.cremaUpper[i]);
       this.limitedFoam[i] = clamp(nextFoam[i] + 0.5 * (foam[i] - reverse),
         this.foamMin[i], this.foamMax[i]) * foamFade;
     }
     nextFoam.set(this.limitedFoam);
-    for (const pair of [this.velocityX, this.velocityZ, this.foam, this.mix, this.crema, this.bulge]) {
+    for (const i of this.indices) nextCrema[i] = this.correctedCrema[i];
+    for (const pair of [this.velocityX, this.velocityZ, this.foam, this.thread, this.mix, this.crema, this.bulge]) {
       const old = pair[0];
       pair[0] = pair[1];
       pair[1] = old;
@@ -204,7 +270,17 @@ export class CupSurface {
   step(dt, impact) {
     if (dt <= 0) return;
     if (impact) this.inject(dt, impact);
-    else this.lastImpact = null;
+    else {
+      this.dryTime += dt;
+      const fade = Math.exp(-10 * dt);
+      this.travelX *= fade;
+      this.travelZ *= fade;
+      this.cutCarry *= Math.exp(-3.5 * dt);
+      if (this.dryTime > 0.075) {
+        this.lastImpact = null;
+        this.filteredRate = 0;
+      }
+    }
     this.accumulator += dt;
     while (this.accumulator >= 1 / 60) {
       this.advect(1 / 60);
@@ -221,6 +297,7 @@ export class CupSurface {
     const side = this.rasterSide;
     const bulk = 1 - Math.exp(-this.bulkMilk / 40);
     const foam = this.foam[0];
+    const thread = this.thread[0];
     const mix = this.mix[0];
     const crema = this.crema[0];
     const wave = this.bulge[0];
@@ -236,7 +313,9 @@ export class CupSurface {
         const body = sample(mix, x, y);
         const pigment = sample(crema, x, y);
         const film = sample(foam, x, y);
-        const white = (1 - Math.exp(-1.85 * film)) * ramp(film, 0.012, 0.19);
+        const bodyWhite = (1 - Math.exp(-2.65 * film)) * ramp(film, 0.014, 0.23);
+        const stemWhite = ramp(sample(thread, x, y), 0.014, 0.43);
+        const white = bodyWhite + (1 - bodyWhite) * stemWhite * 0.96;
         const fold = sample(foam, x + 0.5, y) - sample(foam, x, y + 0.5);
         const bump = sample(wave, x + 0.45, y) - sample(wave, x, y + 0.45);
         const caramel = clamp(0.08 + pigment * 0.46 + body * 0.39 + bulk * 0.25, 0, 1);

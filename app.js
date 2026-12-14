@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.js';
-import { CupSurface } from './cup-surface.js';
+import { CupSurface } from './cup-surface.js?v=0.4';
 import { MilkJet, PitcherSurface } from './pour-visuals.js';
 
 // All distances use WebXR meters. Cup and pitcher dimensions exclude their handles.
@@ -484,9 +484,10 @@ function updateDesktopPour(dt) {
     surfaceY + state.height / 100,
     THREE.MathUtils.clamp(state.aim.z, -limit, limit),
   );
-  jug.position.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(jug.quaternion));
-  jetVelocity.set(0, -0.22 - activeFlow * 0.024, 0);
+  jetVelocity.set(0, -0.22 - activeFlow * 0.024, activeFlow > 0 ? 0.13 : 0);
   jetSeconds = flightTime(surfaceY);
+  tipWorld.addScaledVector(aimPoint.set(jetVelocity.x, 0, jetVelocity.z), -jetSeconds);
+  jug.position.copy(tipWorld).sub(aimPoint.copy(spoutOffset).applyQuaternion(jug.quaternion));
 }
 
 function updateRing() {
